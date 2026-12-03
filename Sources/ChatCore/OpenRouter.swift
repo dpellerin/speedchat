@@ -34,6 +34,7 @@ public struct OpenRouterStreamOptions: Sendable {
     public var onCitation: (@Sendable (CitationSource) -> Void)?
     public var onReasoning: (@Sendable (String) -> Void)?
     public var fetch: OpenRouterFetch?
+    public var attachmentDataLoader: (@Sendable (ImageAttachment) -> Data?)?
     var dispatch: (@Sendable (URLRequest, @escaping OpenRouterFetch) throws -> Task<OpenRouterHTTPResponse, Error>)?
 
     public init(
@@ -45,7 +46,8 @@ public struct OpenRouterStreamOptions: Sendable {
         onSearching: @escaping @Sendable () -> Void,
         onCitation: (@Sendable (CitationSource) -> Void)? = nil,
         onReasoning: (@Sendable (String) -> Void)? = nil,
-        fetch: OpenRouterFetch? = nil
+        fetch: OpenRouterFetch? = nil,
+        attachmentDataLoader: (@Sendable (ImageAttachment) -> Data?)? = nil
     ) {
         self.key = key
         self.model = model
@@ -56,6 +58,7 @@ public struct OpenRouterStreamOptions: Sendable {
         self.onCitation = onCitation
         self.onReasoning = onReasoning
         self.fetch = fetch
+        self.attachmentDataLoader = attachmentDataLoader
     }
 }
 
@@ -63,6 +66,14 @@ public struct OpenRouterHTTPError: Error, LocalizedError, Sendable {
     public var status: Int
     public var rawBody: String
     public var message: String
+    public var isVisionUnsupported: Bool
+
+    public init(status: Int, rawBody: String, message: String, isVisionUnsupported: Bool = false) {
+        self.status = status
+        self.rawBody = rawBody
+        self.message = message
+        self.isVisionUnsupported = isVisionUnsupported
+    }
 
     public var errorDescription: String? { message }
 }
@@ -246,6 +257,7 @@ public enum OpenRouterClient {
         } else {
             detail = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        let visionUnsupported = isVisionUnsupportedError(status: status, candidates: [detail] + providerDetails)
         let message: String
         if status == 401 || status == 403 || detail.range(of: #"invalid.*key|unauthorized|auth"#, options: [.regularExpression, .caseInsensitive]) != nil {
             message = "OpenRouter API key is missing or invalid. Check your key in SpeedChat Settings."
@@ -253,11 +265,29 @@ public enum OpenRouterClient {
             message = "Your OpenRouter account is out of credits. Top up at openrouter.ai and try again."
         } else if status == 429 || detail.range(of: #"rate.?limit"#, options: [.regularExpression, .caseInsensitive]) != nil {
             message = "OpenRouter rate limit reached. Wait a moment or try another model."
+        } else if visionUnsupported {
+            message = "This model doesn’t support image inputs. Switch to a vision-capable OpenRouter model and click Retry."
         } else {
             message = detail.isEmpty ? "OpenRouter request failed (HTTP \(status))." : detail
         }
         let diagnostic = ([message, "HTTP status: \(status)"] + providerDetails).joined(separator: "\n")
-        return OpenRouterHTTPError(status: status, rawBody: bodyText, message: diagnostic)
+        return OpenRouterHTTPError(
+            status: status,
+            rawBody: bodyText,
+            message: diagnostic,
+            isVisionUnsupported: visionUnsupported
+        )
+    }
+
+    private static let visionUnsupportedPattern = #"""
+        image_url|no\s+endpoints?\b[^\n]*\b(?:image|images|vision|multimodal)|(?:does\s+not|doesn't|do\s+not|don't|cannot|can't|unable\s+to)\s+support\s+(?:image|images|vision|multimodal)|(?:image|images|vision|multimodal)(?:\s+(?:input|inputs|content|url|urls|attachments?))?\s+(?:is\s+|are\s+)?(?:not\s+supported|unsupported)|(?:unsupported|invalid)\s+(?:content|input|modality|media)(?:\s+type)?[^\n]*\b(?:image|images|vision|multimodal)|not\s+a\s+vision\s+model|text-only\s+model
+        """#
+
+    private static func isVisionUnsupportedError(status: Int, candidates: [String]) -> Bool {
+        guard status == 400 || status == 422 else { return false }
+        let combined = candidates.joined(separator: "\n")
+        guard !combined.isEmpty else { return false }
+        return combined.range(of: visionUnsupportedPattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     public static let liveFetch: OpenRouterFetch = { request in
@@ -308,13 +338,112 @@ public enum OpenRouterClient {
         var citations: [(url: String, title: String)]
     }
 
+    private enum ResolvedAttachment {
+        case data(Data)
+        case omitted
+        case unavailable
+    }
+
+    private static func resolveAttachments(
+        for messages: [ChatMessage],
+        currentTurnUserIndex: Int?,
+        attachmentDataLoader: (@Sendable (ImageAttachment) -> Data?)?
+    ) -> [[ResolvedAttachment]] {
+        var resolved = messages.map { Array(repeating: ResolvedAttachment.omitted, count: $0.attachments.count) }
+        var combinedBytes = 0
+
+        if let currentIndex = currentTurnUserIndex,
+           messages.indices.contains(currentIndex),
+           messages[currentIndex].role == "user" {
+            for (attachmentIndex, attachment) in messages[currentIndex].attachments.enumerated() {
+                if let data = attachmentDataLoader?(attachment) {
+                    resolved[currentIndex][attachmentIndex] = .data(data)
+                    combinedBytes += data.count
+                } else {
+                    resolved[currentIndex][attachmentIndex] = .unavailable
+                }
+            }
+        }
+
+        var replayedEarlierImages = 0
+        var budgetExhausted = false
+
+        for messageIndex in stride(from: messages.count - 1, through: 0, by: -1) {
+            if messageIndex == currentTurnUserIndex { continue }
+            let message = messages[messageIndex]
+            guard message.role == "user", !message.attachments.isEmpty else { continue }
+            for attachmentIndex in stride(from: message.attachments.count - 1, through: 0, by: -1) {
+                if budgetExhausted || replayedEarlierImages >= ImageAttachmentLimits.maxReplayedEarlierImages {
+                    resolved[messageIndex][attachmentIndex] = .omitted
+                    continue
+                }
+                let attachment = message.attachments[attachmentIndex]
+                guard let data = attachmentDataLoader?(attachment) else {
+                    resolved[messageIndex][attachmentIndex] = .unavailable
+                    continue
+                }
+                if combinedBytes + data.count <= ImageAttachmentLimits.maxCombinedReplayBytes {
+                    resolved[messageIndex][attachmentIndex] = .data(data)
+                    combinedBytes += data.count
+                    replayedEarlierImages += 1
+                } else {
+                    resolved[messageIndex][attachmentIndex] = .omitted
+                    budgetExhausted = true
+                }
+            }
+        }
+
+        return resolved
+    }
+
+    private static func serializeMessageContent(
+        _ msg: ChatMessage,
+        resolvedAttachments: [ResolvedAttachment]
+    ) -> Any {
+        guard msg.role == "user", !msg.attachments.isEmpty else {
+            return msg.text
+        }
+        var parts = [[String: Any]]()
+        if !msg.text.isEmpty {
+            parts.append(["type": "text", "text": msg.text])
+        }
+        for (attachment, resolved) in zip(msg.attachments, resolvedAttachments) {
+            switch resolved {
+            case .data(let data):
+                let dataURL = "data:\(attachment.mediaType);base64,\(data.base64EncodedString())"
+                parts.append([
+                    "type": "image_url",
+                    "image_url": ["url": dataURL],
+                ])
+            case .omitted:
+                parts.append(["type": "text", "text": "[Earlier image omitted]"])
+            case .unavailable:
+                parts.append(["type": "text", "text": "[Image unavailable]"])
+            }
+        }
+        return parts.isEmpty ? msg.text : parts
+    }
+
+    private static func beamQuotedHistoryEntry(for message: ChatMessage) -> String {
+        let speaker = message.role == "user" ? "User" : "Assistant"
+        guard !message.attachments.isEmpty else {
+            return "\(speaker): \(message.text)"
+        }
+        let count = message.attachments.count
+        let marker = count == 1 ? "[1 image attached]" : "[\(count) images attached]"
+        if message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "\(speaker): \(marker)"
+        }
+        return "\(speaker): \(message.text) \(marker)"
+    }
+
     private static func runSingleStream(
         options: OpenRouterStreamOptions,
         extraBody: [String: Any],
         emitContentDeltas: Bool
     ) async throws -> SingleStreamResult {
         let fetchFn = options.fetch ?? liveFetch
-        var apiMessages: [[String: String]] = [
+        var apiMessages: [[String: Any]] = [
             ["role": "system", "content": options.instructions]
         ]
         let replayReasoning = options.model.hasPrefix("reflection/beam-")
@@ -323,7 +452,7 @@ public enum OpenRouterClient {
             // Old chats and replies from other models have no Beam reasoning.
             // Preserve their visible history as quoted user context, rather
             // than inventing reasoning or disabling the provider's guard.
-            let history = messages[...lastMissing].map { "\($0.role == "user" ? "User" : "Assistant"): \($0.text)" }.joined(separator: "\n\n")
+            let history = messages[...lastMissing].map(beamQuotedHistoryEntry(for:)).joined(separator: "\n\n")
             let context = "[Earlier conversation, supplied as context only:\n\(history)\nEnd of earlier conversation.]\n\n"
             messages = Array(messages.dropFirst(lastMissing + 1))
             if messages.first?.role == "user" {
@@ -332,8 +461,18 @@ public enum OpenRouterClient {
                 messages.insert(ChatMessage(id: "beam-history", role: "user", text: context), at: 0)
             }
         }
-        for msg in messages {
-            var message = ["role": msg.role, "content": msg.text]
+        let currentTurnUserIndex = messages.lastIndex(where: { $0.role == "user" })
+        let resolvedAttachments = resolveAttachments(
+            for: messages,
+            currentTurnUserIndex: currentTurnUserIndex,
+            attachmentDataLoader: options.attachmentDataLoader
+        )
+        for (index, msg) in messages.enumerated() {
+            let content = serializeMessageContent(
+                msg,
+                resolvedAttachments: resolvedAttachments[index]
+            )
+            var message: [String: Any] = ["role": msg.role, "content": content]
             if replayReasoning, msg.role == "assistant", let reasoning = msg.reasoning, !reasoning.isEmpty {
                 message["reasoning"] = reasoning
             }
@@ -456,7 +595,10 @@ public enum OpenRouterClient {
                 emitContentDeltas: true
             )
         } catch let error as OpenRouterHTTPError {
-            let isToolRejection = error.status == 400 || (error.rawBody.range(of: #"tool|function"#, options: [.regularExpression, .caseInsensitive]) != nil && ![401, 402, 429].contains(error.status))
+            let isToolRejection = !error.isVisionUnsupported && (
+                error.status == 400
+                || (error.rawBody.range(of: #"tool|function"#, options: [.regularExpression, .caseInsensitive]) != nil && ![401, 402, 429].contains(error.status))
+            )
             if isToolRejection {
                 firstPass = try await runSingleStream(options: options, extraBody: [:], emitContentDeltas: true)
             } else {

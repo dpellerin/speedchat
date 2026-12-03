@@ -249,7 +249,7 @@ func globalShortcutPullsOpenPanelFromAnotherSpaceWithoutHidingOrBouncingSpaces(d
     #expect(store.hiddenAt != nil)
     #expect(store.draft == "Unsent follow-up draft")
     #expect(store.session.streaming)
-    #expect(!store.fixtureCommands.contains { $0["type"] == "interrupt" })
+    #expect(!store.fixtureCommands.contains { if case .interrupt = $0 { true } else { false } })
 
     // Reopen and dismiss via explicit hidePanel (Esc / ⌘W / close button): also preserves Draft and Active turn.
     coordinator.togglePanelFromHotKey()
@@ -260,7 +260,7 @@ func globalShortcutPullsOpenPanelFromAnotherSpaceWithoutHidingOrBouncingSpaces(d
     #expect(store.hiddenAt != nil)
     #expect(store.draft == "Unsent follow-up draft")
     #expect(store.session.streaming)
-    #expect(!store.fixtureCommands.contains { $0["type"] == "interrupt" })
+    #expect(!store.fixtureCommands.contains { if case .interrupt = $0 { true } else { false } })
     store.stop()
 }
 
@@ -949,7 +949,7 @@ private final class ControllableChatBackend: ChatBackend, @unchecked Sendable {
         lock.withLock { sink = onEvent }
     }
 
-    func send(_ command: [String: String]) {}
+    func send(_ command: BridgeCommand) {}
 
     func close(completion: (@Sendable () -> Void)?) {
         lock.withLock { sink = nil }

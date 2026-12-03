@@ -1,9 +1,27 @@
+import AppKit
 import SwiftUI
 import ChatCore
+
+struct ComposerDraft: Equatable {
+ var text:String=""
+ var attachments:[DraftImageAttachment]=[]
+ var isEmpty:Bool {text.isEmpty && attachments.isEmpty}
+}
+
+typealias LightboxImage = DraftImageAttachment
+
+enum DropTargetSource: Hashable {
+ case panel
+ case composer
+}
 
 @MainActor final class ChatStore: ObservableObject {
  @Published var session=ChatSession()
  @Published var draft=""
+ @Published var draftAttachments=[DraftImageAttachment]()
+ @Published var attachmentNotice:String?
+ @Published var lightboxImage:LightboxImage?
+ @Published var isDropTargeted=false
  @Published var composerHeight:CGFloat=48
  @Published var focusToken=0
  @Published var followBottom=true
@@ -18,9 +36,12 @@ import ChatCore
  @Published var historyFocusToken=0
  @Published var pendingDeleteEntry:HistoryEntry?
  var hasActiveHistoryQuery:Bool {!historyQuery.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
+ var canSendDraft:Bool {session.canSend && (!draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)}
  private var activeConversationDeletedInHistory=false
- private var draftsByConversation=[String:String]()
- private var blankDraft=""
+ private var activeDropSources=Set<DropTargetSource>()
+ private var draftsByConversation=[String:ComposerDraft]()
+ private var blankDraft=ComposerDraft()
+ private var pendingAttachmentData=[String:Data]()
  var bridge:(any ChatBackend)?
  private let makeBridge:()->any ChatBackend
  private var teardown:Task<Void,Never>?
@@ -36,9 +57,11 @@ import ChatCore
  var environment:[String:String]=ProcessInfo.processInfo.environment
  var now:@Sendable ()->Date=Date.init
  var fixtureMode=false
- var fixtureCommands=[[String:String]]()
+ var fixtureCommands=[BridgeCommand]()
  var fixtureStatusNotice=""
  var fixtureHistoryEmptyTitle=""
+ var fixtureUnavailableAttachmentIds=Set<String>()
+ var pickImageFiles:(()->[URL])?
  var changed:(()->Void)?
  var onHistoryChanged:(()->Void)?
  var shouldFocusComposer:()->Bool={true}
@@ -49,14 +72,14 @@ import ChatCore
   if !showingHistory {focusToken += 1}
  }
  func hide() {
-  showingHistory=false;historyQuery="";pendingDeleteEntry=nil
+  showingHistory=false;historyQuery="";pendingDeleteEntry=nil;lightboxImage=nil;clearDropTarget()
   resetDeletedActiveConversationIfNeeded()
   hiddenAt=Date();scheduleIdle()
  }
  private func resetDeletedActiveConversationIfNeeded() {
   guard activeConversationDeletedInHistory else {return}
   activeConversationDeletedInHistory=false
-  draft="";blankDraft="";followBottom=true
+  applyDraft(ComposerDraft());blankDraft=ComposerDraft();followBottom=true
   if session.conversationId != nil || !session.messages.isEmpty {
    let event=session.phase == .unconfigured
     ? BridgeEvent(type:"unconfigured",conversationId:nil,messages:[],models:[],model:session.selectedModel,notice:session.notice,clearedActiveConversation:true)
@@ -73,7 +96,7 @@ import ChatCore
  }
  func connect() {
   guard !quitting else {return}
-  showingHistory=false;historyQuery="";pendingDeleteEntry=nil;activeConversationDeletedInHistory=false
+  showingHistory=false;historyQuery="";pendingDeleteEntry=nil;lightboxImage=nil;activeConversationDeletedInHistory=false
   stop();session.connecting()
   guard let teardown else {startBridge();return}
   let current=generation
@@ -108,23 +131,28 @@ import ChatCore
  }
  func receive(_ event:BridgeEvent) {
   if event.type == "history" {
+   if let removedIds=event.removedConversationIds {
+    for removedId in removedIds {draftsByConversation.removeValue(forKey:removedId)}
+   }
    if let eventQuery=event.query,eventQuery != historyQuery {
     if event.clearedActiveConversation != nil {onHistoryChanged?()}
     return
    }
    historyEntries=event.history ?? []
    selectedHistoryIndex=historyEntries.isEmpty ? 0 : min(max(selectedHistoryIndex,0),historyEntries.count-1)
-   if !hasActiveHistoryQuery && historyEntries.isEmpty && event.clearedActiveConversation == true {
-    draftsByConversation.removeAll()
+   if event.clearedActiveConversation != nil && (event.query ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+    let survivingIds=Set(historyEntries.map(\.id))
+    draftsByConversation=draftsByConversation.filter {survivingIds.contains($0.key)}
    }
    changed?()
    onHistoryChanged?()
    return
   }
   if event.type == "ready" || event.type == "unconfigured" {
+   pendingAttachmentData.removeAll()
    if event.clearedActiveConversation == true {
     if let oldId=session.conversationId {draftsByConversation.removeValue(forKey:oldId)}
-    draft="";blankDraft="";followBottom=true;activeConversationDeletedInHistory=false
+    applyDraft(ComposerDraft());lightboxImage=nil;blankDraft=ComposerDraft();followBottom=true;activeConversationDeletedInHistory=false
    } else if event.conversationId == nil {
     activeConversationDeletedInHistory=false
    }
@@ -135,6 +163,7 @@ import ChatCore
   }
   session.receive(event);changed?()
   if event.type == "done" {
+   if session.conversationId != nil {pendingAttachmentData.removeAll()}
    onHistoryChanged?()
    if shouldFocusComposer() && !showingHistory {focusToken += 1}
   } else if event.type == "ready" || event.type == "unconfigured" {
@@ -157,28 +186,150 @@ import ChatCore
   quitting=true
   stop(completion:completion)
  }
- func command(_ value:[String:String]) {if fixtureMode {fixtureCommands.append(value)} else {bridge?.send(value)}}
+ func command(_ value:BridgeCommand) {if fixtureMode {fixtureCommands.append(value)} else {bridge?.send(value)}}
+ private func currentDraftSnapshot() -> ComposerDraft {
+  ComposerDraft(text:draft,attachments:draftAttachments)
+ }
+ private func applyDraft(_ value:ComposerDraft) {
+  draft=value.text
+  draftAttachments=value.attachments
+  attachmentNotice=nil
+ }
  private func saveDraftForCurrentConversation() {
+  let snapshot=currentDraftSnapshot()
   if let id=session.conversationId {
-   if draft.isEmpty {draftsByConversation.removeValue(forKey:id)}
-   else {draftsByConversation[id]=draft}
+   if snapshot.isEmpty {draftsByConversation.removeValue(forKey:id)}
+   else {draftsByConversation[id]=snapshot}
   } else {
-   blankDraft=draft
+   blankDraft=snapshot
   }
  }
+ private func applyBatchResult(_ result:ImageAttachmentBatchResult) {
+  if !result.accepted.isEmpty {
+   draftAttachments.append(contentsOf:result.accepted)
+  }
+  attachmentNotice=result.notice
+ }
+ func attachImageFiles(_ urls:[URL]) {
+  guard !urls.isEmpty else {return}
+  applyBatchResult(ImageAttachmentNormalizer.normalizeBatch(fileURLs:urls,existingCount:draftAttachments.count))
+ }
+ func attachImageData(_ items:[Data]) {
+  guard !items.isEmpty else {return}
+  applyBatchResult(ImageAttachmentNormalizer.normalizeBatch(dataItems:items,existingCount:draftAttachments.count))
+ }
+ func attachPasteboardPayload(_ payload:PasteboardImagePayload) {
+  guard !payload.isEmpty else {return}
+  if payload.imageData.isEmpty {
+   attachImageFiles(payload.fileURLs)
+   return
+  }
+  if payload.fileURLs.isEmpty {
+   attachImageData(payload.imageData)
+   return
+  }
+  let existing=draftAttachments.count
+  let fileResult=ImageAttachmentNormalizer.normalizeBatch(fileURLs:payload.fileURLs,existingCount:existing)
+  let dataResult=ImageAttachmentNormalizer.normalizeBatch(
+   dataItems:payload.imageData,
+   existingCount:existing+fileResult.accepted.count
+  )
+  let combined=ImageAttachmentBatchResult(
+   accepted:fileResult.accepted+dataResult.accepted,
+   skippedUnsupported:fileResult.skippedUnsupported+dataResult.skippedUnsupported,
+   skippedCorrupt:fileResult.skippedCorrupt+dataResult.skippedCorrupt,
+   skippedOversized:fileResult.skippedOversized+dataResult.skippedOversized,
+   skippedOverLimit:fileResult.skippedOverLimit+dataResult.skippedOverLimit
+  )
+  applyBatchResult(combined)
+ }
+ func setDropTargeted(_ targeted:Bool,source:DropTargetSource) {
+  if targeted {
+   activeDropSources.insert(source)
+  } else {
+   activeDropSources.remove(source)
+  }
+  let next = !activeDropSources.isEmpty
+  if isDropTargeted != next {
+   isDropTargeted=next
+  }
+ }
+ func clearDropTarget() {
+  activeDropSources.removeAll()
+  if isDropTargeted {
+   isDropTargeted=false
+  }
+ }
+ func attachImagesFromFilePicker() {
+  if let pickImageFiles {
+   attachImageFiles(pickImageFiles())
+   return
+  }
+  let panel=NSOpenPanel()
+  panel.title="Attach Images"
+  panel.allowsMultipleSelection=true
+  panel.canChooseDirectories=false
+  panel.canChooseFiles=true
+  panel.allowedContentTypes=ImageAttachmentLimits.supportedContentTypes
+  if panel.runModal() == .OK {
+   attachImageFiles(panel.urls)
+  }
+ }
+ func removeDraftAttachment(id:String) {
+  draftAttachments.removeAll {$0.id == id}
+  if lightboxImage?.id == id {lightboxImage=nil}
+  attachmentNotice=nil
+ }
+ func dismissAttachmentNotice() {
+  attachmentNotice=nil
+ }
+ func openLightbox(draftAttachment:DraftImageAttachment) {
+  guard NSImage(data:draftAttachment.data) != nil else {return}
+  lightboxImage=draftAttachment
+ }
+ @discardableResult
+ func openLightbox(attachment:ImageAttachment) -> Bool {
+  guard let data=loadAttachmentData(for:attachment),NSImage(data:data) != nil else {return false}
+  lightboxImage=LightboxImage(
+   id:attachment.id,
+   mediaType:attachment.mediaType,
+   width:attachment.width,
+   height:attachment.height,
+   data:data
+  )
+  return true
+ }
+ func dismissLightbox() {
+  guard lightboxImage != nil else {return}
+  lightboxImage=nil
+  if shouldFocusComposer() && !showingHistory {focusToken += 1}
+ }
+ func loadAttachmentData(for attachment:ImageAttachment) -> Data? {
+  if let cached=pendingAttachmentData[attachment.id] {
+   return cached
+  }
+  guard let cid=session.conversationId else {return nil}
+  return StateStore.loadAttachmentData(conversationId:cid,attachment:attachment,stateURL:stateURL,env:environment)
+ }
  func send() {
-  guard let text=session.beginSend(draft),let id=session.messages.last?.id,
+  let staged=draftAttachments
+  let metadata=staged.map(\.metadata)
+  guard let text=session.beginSend(draft,attachments:metadata),let id=session.messages.last?.id,
         let executionID=session.executionID else {return}
-  if let cid=session.conversationId {draftsByConversation.removeValue(forKey:cid)} else {blankDraft=""}
-  draft="";followBottom=true;command(["type":"send","text":text,"itemId":id,"executionID":executionID.uuidString])
+  for item in staged {pendingAttachmentData[item.id]=item.data}
+  if let cid=session.conversationId {draftsByConversation.removeValue(forKey:cid)} else {blankDraft=ComposerDraft()}
+  applyDraft(ComposerDraft());lightboxImage=nil;followBottom=true
+  command(.send(text:text,attachments:staged,itemId:id,executionID:executionID))
  }
  func newChat() {
   guard session.beginNewChat() else {return}
   if let cid=session.conversationId {
-   if draft.isEmpty {draftsByConversation.removeValue(forKey:cid)}
-   else {draftsByConversation[cid]=draft}
+   let snapshot=currentDraftSnapshot()
+   if snapshot.isEmpty {draftsByConversation.removeValue(forKey:cid)}
+   else {draftsByConversation[cid]=snapshot}
   }
-  blankDraft="";draft="";showingHistory=false;historyQuery="";pendingDeleteEntry=nil;activeConversationDeletedInHistory=false;followBottom=true;command(["type":"newChat"])
+  blankDraft=ComposerDraft();applyDraft(ComposerDraft());lightboxImage=nil;pendingAttachmentData.removeAll()
+  showingHistory=false;historyQuery="";pendingDeleteEntry=nil;activeConversationDeletedInHistory=false;followBottom=true;command(.newChat)
  }
  func clearScrollTarget() {
   guard session.scrollTargetMessageId != nil else {return}
@@ -192,23 +343,21 @@ import ChatCore
  func openHistory() {
   guard session.canOpenHistory else {return}
   clearScrollTarget()
+  lightboxImage=nil
+  clearDropTarget()
   showingHistory=true
   historyQuery=""
   pendingDeleteEntry=nil
   activeConversationDeletedInHistory=false
   selectedHistoryIndex=0
   historyFocusToken += 1
-  command(["type":"listHistory"])
+  command(.listHistory())
  }
  func updateHistoryQuery(_ query:String) {
   guard showingHistory else {return}
   historyQuery=query
   selectedHistoryIndex=0
-  if query.isEmpty {
-   command(["type":"listHistory"])
-  } else {
-   command(["type":"listHistory","query":query])
-  }
+  command(.listHistory(query:query))
  }
  func clearHistoryQuery() {
   guard showingHistory else {return}
@@ -218,6 +367,7 @@ import ChatCore
  func closeHistory() {
   guard showingHistory else {return}
   showingHistory=false
+  lightboxImage=nil
   historyQuery=""
   pendingDeleteEntry=nil
   resetDeletedActiveConversationIfNeeded()
@@ -239,18 +389,16 @@ import ChatCore
   guard session.canOpenHistory else {return}
   if id != session.conversationId {
    saveDraftForCurrentConversation()
-   draft=draftsByConversation[id] ?? ""
+   applyDraft(draftsByConversation[id] ?? ComposerDraft())
   }
   showingHistory=false
+  lightboxImage=nil
   historyQuery=""
   pendingDeleteEntry=nil
   activeConversationDeletedInHistory=false
   followBottom=(scrollToMessageId == nil)
-  var cmd=["type":"openConversation","conversationId":id]
-  if let scrollToMessageId,!scrollToMessageId.isEmpty {
-   cmd["scrollToMessageId"]=scrollToMessageId
-  }
-  command(cmd)
+  let scrollTarget=scrollToMessageId.flatMap {$0.isEmpty ? nil : $0}
+  command(.openConversation(conversationId:id,scrollToMessageId:scrollTarget))
  }
  @discardableResult
  func requestDeleteSelectedHistoryConversation() -> Bool {
@@ -291,12 +439,10 @@ import ChatCore
   draftsByConversation.removeValue(forKey:entry.id)
   let deletingActive=entry.id == session.conversationId
   if deletingActive {
-   draft="";blankDraft="";activeConversationDeletedInHistory=true
+   applyDraft(ComposerDraft());blankDraft=ComposerDraft();pendingAttachmentData.removeAll();activeConversationDeletedInHistory=true
   }
   if bridge != nil || fixtureMode {
-   var cmd=["type":"deleteConversation","conversationId":entry.id]
-   if !historyQuery.isEmpty {cmd["query"]=historyQuery}
-   command(cmd)
+   command(.deleteConversation(conversationId:entry.id,query:historyQuery))
   } else {
    performLocalHistoryMutation {
     let deleted=try StateStore.deleteConversation(id:entry.id,now:now(),stateURL:stateURL,env:environment)
@@ -319,9 +465,7 @@ import ChatCore
  func applyHistoryRetention(_ policy:HistoryRetention) {
   historyRetention=policy
   if bridge != nil || fixtureMode {
-   var cmd=["type":"applyRetention","retention":policy.rawValue]
-   if !historyQuery.isEmpty {cmd["query"]=historyQuery}
-   command(cmd)
+   command(.applyRetention(policy,query:historyQuery))
   } else {
    performLocalHistoryMutation {
     let pruned=try StateStore.pruneExpiredConversations(retention:policy,now:now(),stateURL:stateURL,env:environment)
@@ -334,8 +478,9 @@ import ChatCore
   pendingDeleteEntry=nil
   activeConversationDeletedInHistory=false
   draftsByConversation.removeAll()
+  applyDraft(ComposerDraft());blankDraft=ComposerDraft();pendingAttachmentData.removeAll()
   if bridge != nil || fixtureMode {
-   command(["type":"clearHistory"])
+   command(.clearHistory)
   } else {
    performLocalHistoryMutation(reloadHistory:false) {
     let cleared=try StateStore.clearAllConversations(now:now(),stateURL:stateURL,env:environment)
@@ -343,20 +488,19 @@ import ChatCore
    }
   }
  }
- func selectModel(_ model:String) {guard session.beginModelChange(model) else {return};command(["type":"selectModel","model":model])}
+ func selectModel(_ model:String) {guard session.beginModelChange(model) else {return};command(.selectModel(model))}
  func reloadConfig() {
-  if bridge != nil {command(["type":"reloadConfig"])}
+  if bridge != nil {command(.reloadConfig)}
   else if !fixtureMode {connect()}
  }
  func interrupt() {
   guard session.streaming else {return}
   session.stopping()
-  var stop=["type":"interrupt"]
-  stop["executionID"]=session.executionID?.uuidString
-  command(stop)
+  command(.interrupt(executionID:session.executionID))
  }
  func retry() {
-  guard session.canRetry else {return}
-  draft=session.lastRequest;send()
+  guard let itemId=session.beginRetry(),let executionID=session.executionID else {return}
+  followBottom=true
+  command(.retry(itemId:itemId,executionID:executionID))
  }
 }

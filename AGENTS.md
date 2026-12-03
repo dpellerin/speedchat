@@ -6,6 +6,10 @@
 
 Read `docs/agents/repo-guide.md` when locating app entry points, tracing chat requests, or choosing verification checks.
 
+## Local install
+
+- When running `scripts/install-app.sh` and `~/Library/Application Support/SpeedChat/SpeedChat.previous.app` already exists, move `SpeedChat.previous.app` to the Trash automatically (e.g., via Finder AppleScript) without asking for approval, then re-run `scripts/install-app.sh`.
+
 ## Agent skills
 
 ### Issue tracker

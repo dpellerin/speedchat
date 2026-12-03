@@ -54,7 +54,11 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
     store.draft = "First prompt"
     store.send()
     let firstSend = try #require(store.fixtureCommands.last)
-    let firstID = try #require(firstSend["executionID"])
+    guard case let .send(_, _, _, maybeFirstID) = firstSend else {
+        Issue.record("Expected send command")
+        return
+    }
+    let firstID = try #require(maybeFirstID)
     bridge.send(firstSend)
     firstSink.yield(#"data: {"choices":[{"delta":{"content":"\#(acceptedText)"}}]}"#)
     _ = try await receive("delta", from: events, in: store)
@@ -66,12 +70,12 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
     }
     store.interrupt()
     let firstStop = try #require(store.fixtureCommands.last)
-    #expect(firstStop["executionID"] == firstID)
+    #expect(firstStop == .interrupt(executionID: firstID))
     bridge.send(firstStop)
     bridge.send(firstStop)
     if blankReply {
         let removal = try await receive("replyPlaceholderRemoved", from: events, in: store)
-        #expect(removal.executionID?.uuidString == firstID)
+        #expect(removal.executionID == firstID)
         #expect(store.session.messages.map(\.text) == ["First prompt"])
     }
     let stopped = try await receive("done", from: events, in: store)
@@ -107,16 +111,20 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
     store.draft = "Follow up"
     store.send()
     let nextSend = try #require(store.fixtureCommands.last)
-    #expect(nextSend["executionID"] != firstID)
+    guard case let .send(_, _, _, maybeNextID) = nextSend else {
+        Issue.record("Expected follow-up send command")
+        return
+    }
+    let nextID = try #require(maybeNextID)
+    #expect(nextID != firstID)
     bridge.send(nextSend)
     bridge.send(firstStop)
-    bridge.send(["type": "reloadConfig"])
+    bridge.send(.reloadConfig)
     _ = try await receive("modelsUpdated", from: events, in: store)
-    let stoppedID = try #require(UUID(uuidString: firstID))
-    store.session.receive(BridgeEvent(type: "delta", itemId: "stale", delta: "Late text.", executionID: stoppedID))
-    store.session.receive(BridgeEvent(type: "searching", executionID: stoppedID))
-    store.session.receive(BridgeEvent(type: "error", message: "Late error.", executionID: stoppedID))
-    store.session.receive(BridgeEvent(type: "done", executionID: stoppedID))
+    store.session.receive(BridgeEvent(type: "delta", itemId: "stale", delta: "Late text.", executionID: firstID))
+    store.session.receive(BridgeEvent(type: "searching", executionID: firstID))
+    store.session.receive(BridgeEvent(type: "error", message: "Late error.", executionID: firstID))
+    store.session.receive(BridgeEvent(type: "done", executionID: firstID))
     #expect(store.session.streaming)
     #expect(store.session.notice == "Thinking…")
     firstSink.yield(#"data: {"choices":[{"delta":{"content":"Late text."}}]}"#)
@@ -127,13 +135,13 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
     nextSink.yield("data: [DONE]")
     nextSink.finish()
     let completed = try await receive("done", from: events, in: store)
-    #expect(completed.executionID?.uuidString == nextSend["executionID"])
+    #expect(completed.executionID == nextID)
     #expect(store.session.messages.map(\.text) == stoppedTexts + ["Follow up", "Complete reply."])
     #expect(store.session.canSend)
     store.show()
     #expect(store.warmReopens == 1)
     // A late Stop after completion cannot replace the complete reply.
-    bridge.send(["type": "interrupt", "executionID": try #require(nextSend["executionID"])])
+    bridge.send(.interrupt(executionID: nextID))
     await withCheckedContinuation { continuation in bridge.close { continuation.resume() } }
     #expect(StateStore.load(from: stateURL)?.messages == store.session.messages)
 }

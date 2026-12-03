@@ -5,12 +5,44 @@ public struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     public var role: String
     public var text: String
     public var reasoning: String?
+    public var attachments: [ImageAttachment]
 
-    public init(id: String, role: String, text: String, reasoning: String? = nil) {
+    private enum CodingKeys: String, CodingKey {
+        case id, role, text, reasoning, attachments
+    }
+
+    public init(
+        id: String,
+        role: String,
+        text: String,
+        reasoning: String? = nil,
+        attachments: [ImageAttachment] = []
+    ) {
         self.id = id
         self.role = role
         self.text = text
         self.reasoning = reasoning
+        self.attachments = attachments
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        role = try container.decode(String.self, forKey: .role)
+        text = try container.decode(String.self, forKey: .text)
+        reasoning = try container.decodeIfPresent(String.self, forKey: .reasoning)
+        attachments = try container.decodeIfPresent([ImageAttachment].self, forKey: .attachments) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(role, forKey: .role)
+        try container.encode(text, forKey: .text)
+        try container.encodeIfPresent(reasoning, forKey: .reasoning)
+        if !attachments.isEmpty {
+            try container.encode(attachments, forKey: .attachments)
+        }
     }
 }
 
@@ -39,10 +71,12 @@ public struct BridgeEvent: Codable, Sendable {
     public var name: String?
     public var durationMs: Double?
     public var busy: Bool?
+    public var retryable: Bool?
     public var stateSaveError: String?
     public var executionID: UUID?
     public var history: [HistoryEntry]?
     public var clearedActiveConversation: Bool?
+    public var removedConversationIds: [String]?
     public var query: String?
     public var scrollToMessageId: String?
 
@@ -60,10 +94,12 @@ public struct BridgeEvent: Codable, Sendable {
         name: String? = nil,
         durationMs: Double? = nil,
         busy: Bool? = nil,
+        retryable: Bool? = nil,
         stateSaveError: String? = nil,
         executionID: UUID? = nil,
         history: [HistoryEntry]? = nil,
         clearedActiveConversation: Bool? = nil,
+        removedConversationIds: [String]? = nil,
         query: String? = nil,
         scrollToMessageId: String? = nil
     ) {
@@ -80,10 +116,12 @@ public struct BridgeEvent: Codable, Sendable {
         self.name = name
         self.durationMs = durationMs
         self.busy = busy
+        self.retryable = retryable
         self.stateSaveError = stateSaveError
         self.executionID = executionID
         self.history = history
         self.clearedActiveConversation = clearedActiveConversation
+        self.removedConversationIds = removedConversationIds
         self.query = query
         self.scrollToMessageId = scrollToMessageId
     }
@@ -105,6 +143,8 @@ public struct ChatSession: Sendable {
     public private(set) var selectedModel = ""
     public private(set) var notice = ChatSession.unconfiguredNotice
     public private(set) var lastRequest = ""
+    public private(set) var failedUserMessageId: String?
+    private var activeUserMessageId: String?
     public private(set) var executionID: UUID?
     private var failureDetails: String?
     public private(set) var failed = false
@@ -113,7 +153,10 @@ public struct ChatSession: Sendable {
     public var canInteract: Bool { phase == .ready }
     public var canOpenHistory: Bool { phase == .ready || phase == .unconfigured }
     public var canSend: Bool { canInteract }
-    public var canRetry: Bool { canInteract && failed && !lastRequest.isEmpty }
+    public var canRetry: Bool {
+        guard canInteract, failed, let failedUserMessageId else { return false }
+        return messages.contains(where: { $0.id == failedUserMessageId && $0.role == "user" })
+    }
     public var errorDetails: String { failureDetails ?? notice }
     public var busy: Bool { [.sending, .selecting, .resetting].contains(phase) }
     public var streaming: Bool { phase == .sending }
@@ -125,6 +168,8 @@ public struct ChatSession: Sendable {
         notice = "Connecting…"
         failed = false
         failureDetails = nil
+        activeUserMessageId = nil
+        failedUserMessageId = nil
         executionID = nil
     }
 
@@ -133,22 +178,45 @@ public struct ChatSession: Sendable {
         notice = reason
         failed = false
         failureDetails = nil
+        activeUserMessageId = nil
+        failedUserMessageId = nil
         executionID = nil
     }
 
-    public mutating func beginSend(_ source: String) -> String? {
+    public mutating func beginSend(_ source: String, attachments: [ImageAttachment] = []) -> String? {
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canSend, !text.isEmpty else { return nil }
+        guard canSend, (!text.isEmpty || !attachments.isEmpty) else { return nil }
         let id = UUID().uuidString.lowercased()
         executionID = UUID()
+        activeUserMessageId = id
+        failedUserMessageId = nil
         scrollTargetMessageId = nil
         phase = .sending
         notice = "Thinking…"
         lastRequest = text
         failed = false
         failureDetails = nil
-        messages.append(ChatMessage(id: id, role: "user", text: text))
+        messages.append(ChatMessage(id: id, role: "user", text: text, attachments: attachments))
         return text
+    }
+
+    public mutating func beginRetry() -> String? {
+        guard canRetry, let messageId = failedUserMessageId,
+              let index = messages.lastIndex(where: { $0.id == messageId && $0.role == "user" }) else {
+            return nil
+        }
+        if index + 1 < messages.count {
+            messages.removeSubrange((index + 1)...)
+        }
+        executionID = UUID()
+        activeUserMessageId = messageId
+        failedUserMessageId = nil
+        scrollTargetMessageId = nil
+        phase = .sending
+        notice = "Thinking…"
+        failed = false
+        failureDetails = nil
+        return messageId
     }
 
     public mutating func beginNewChat() -> Bool {
@@ -203,6 +271,8 @@ public struct ChatSession: Sendable {
             failed = event.stateSaveError != nil
             failureDetails = event.stateSaveError
             lastRequest = ""
+            activeUserMessageId = nil
+            failedUserMessageId = nil
             executionID = nil
         case "modelsUpdated":
             let updatedModels = event.models ?? models
@@ -216,12 +286,15 @@ public struct ChatSession: Sendable {
                     notice = "Ready"
                     failed = false
                     failureDetails = nil
+                    failedUserMessageId = nil
                 }
             } else if !streaming {
                 phase = .unconfigured
                 notice = event.notice ?? Self.unconfiguredNotice
                 failed = false
                 failureDetails = nil
+                activeUserMessageId = nil
+                failedUserMessageId = nil
                 executionID = nil
             }
         case "modelSelected":
@@ -252,16 +325,31 @@ public struct ChatSession: Sendable {
             guard streaming else { return }
             if let id = event.conversationId { conversationId = id }
             phase = .ready
+            activeUserMessageId = nil
+            failedUserMessageId = nil
             executionID = nil
             if !failed { notice = event.stateSaveError ?? "Ready" }
         case "error":
             guard phase != .unconfigured else { return }
             if let id = event.conversationId { conversationId = id }
+            if phase == .sending {
+                if event.retryable == false {
+                    if let activeId = activeUserMessageId {
+                        messages.removeAll { $0.id == activeId && $0.role == "user" }
+                    }
+                    failedUserMessageId = nil
+                } else {
+                    failedUserMessageId = activeUserMessageId
+                }
+            }
             failed = true
             notice = event.message ?? "Something went wrong."
             failureDetails = notice
             phase = phase == .connecting ? .unconfigured : (event.busy == true ? .sending : .ready)
-            if !streaming { executionID = nil }
+            if !streaming {
+                activeUserMessageId = nil
+                executionID = nil
+            }
         case "metric":
             if let name = event.name, let ms = event.durationMs {
                 metrics[name] = ms

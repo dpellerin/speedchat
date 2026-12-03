@@ -149,7 +149,7 @@ import Testing
     // History view updates, active conversation and draft remain untouched.
     store.applyHistoryRetention(.days7)
     #expect(store.historyRetention == .days7)
-    #expect(backend.commands.last == ["type": "applyRetention", "retention": "7d"])
+    #expect(backend.commands.last == .applyRetention(.days7))
     backend.emit(BridgeEvent(type: "history", history: [entryFresh], clearedActiveConversation: false))
     try await waitForHistoryCondition { store.historyEntries.map(\.id) == ["conv-fresh"] }
     #expect(store.showingHistory)
@@ -159,7 +159,7 @@ import Testing
     // 2. Clear All removes active conv-fresh:
     // Panel resets to blank New Chat with clean Draft, and open History refreshes to empty.
     store.clearAllHistory()
-    #expect(backend.commands.last == ["type": "clearHistory"])
+    #expect(backend.commands.last == .clearHistory)
     backend.emit(BridgeEvent(
         type: "ready",
         conversationId: nil,
@@ -227,14 +227,14 @@ import Testing
 
     // Pruning while a search query is active forwards the active query and updates filtered results.
     store.applyHistoryRetention(.days7)
-    #expect(backend.commands.last == ["type": "applyRetention", "retention": "7d", "query": "alfama"])
+    #expect(backend.commands.last == .applyRetention(.days7, query: "alfama"))
     backend.emit(BridgeEvent(type: "history", history: [matchedFresh], clearedActiveConversation: false, query: "alfama"))
     try await waitForHistoryCondition { store.historyEntries == [matchedFresh] }
     #expect(store.historyQuery == "alfama")
 
     // Clear All empties History even while a non-empty search query is active.
     store.clearAllHistory()
-    #expect(backend.commands.last == ["type": "clearHistory"])
+    #expect(backend.commands.last == .clearHistory)
     backend.emit(BridgeEvent(type: "history", history: [], clearedActiveConversation: true))
     try await waitForHistoryCondition { store.historyEntries.isEmpty }
 
@@ -300,13 +300,13 @@ import Testing
     #expect(initial.type == "ready")
     #expect(initial.conversationId == "conv-mid")
 
-    bridge.send(["type": "listHistory"])
+    bridge.send(.listHistory())
     let afterLaunch = try #require(await iter.next())
     #expect(afterLaunch.type == "history")
     #expect(afterLaunch.history?.map(\.id) == ["conv-fresh", "conv-mid"])
 
     // Apply 7d retention: active conv-mid (15d old) expires -> emits ready reset + updated history.
-    bridge.send(["type": "applyRetention", "retention": "7d"])
+    bridge.send(.applyRetention(.days7))
     let resetEvent = try #require(await iter.next())
     #expect(resetEvent.type == "ready")
     #expect(resetEvent.conversationId == nil)
@@ -318,11 +318,11 @@ import Testing
     #expect(historyAfterShrink.history?.map(\.id) == ["conv-fresh"])
 
     // Open conv-fresh, then clearHistory: resets active + empties History.
-    bridge.send(["type": "openConversation", "conversationId": "conv-fresh"])
+    bridge.send(.openConversation(conversationId: "conv-fresh"))
     let openedFresh = try #require(await iter.next())
     #expect(openedFresh.conversationId == "conv-fresh")
 
-    bridge.send(["type": "clearHistory"])
+    bridge.send(.clearHistory)
     let clearedReset = try #require(await iter.next())
     #expect(clearedReset.type == "ready")
     #expect(clearedReset.conversationId == nil)

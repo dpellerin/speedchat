@@ -105,7 +105,7 @@ public enum StateStore {
 
     static func derivedTitle(from messages: [ChatMessage]) -> String {
         if let firstUser = messages.first(where: { $0.role == "user" }) {
-            return ChatClient.conversationTitle(firstUser.text)
+            return ChatClient.conversationTitle(firstUser.text, attachmentCount: firstUser.attachments.count)
         }
         return "New chat"
     }
@@ -114,8 +114,81 @@ public enum StateStore {
         !id.isEmpty && !id.contains("/") && !id.contains("\\") && !id.hasPrefix(".") && id != ".."
     }
 
+    private static func isValidAttachmentId(_ id: String) -> Bool {
+        isValidConversationId(id)
+    }
+
+    public static func attachmentURL(
+        conversationId: String,
+        attachment: ImageAttachment,
+        stateURL url: URL? = nil,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL? {
+        guard isValidConversationId(conversationId),
+              isValidAttachmentId(attachment.id),
+              let dir = StateLocation(stateURL: url, env: env).attachmentDirectory(id: conversationId) else {
+            return nil
+        }
+        return dir.appendingPathComponent(attachment.fileName)
+    }
+
+    @discardableResult
+    public static func saveAttachment(
+        _ attachment: DraftImageAttachment,
+        conversationId: String,
+        stateURL url: URL? = nil,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> ImageAttachment {
+        let location = StateLocation(stateURL: url, env: env)
+        guard isValidConversationId(conversationId),
+              isValidAttachmentId(attachment.id),
+              let convDir = location.attachmentDirectory(id: conversationId) else {
+            throw NSError(domain: "SpeedChat.Persistence", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid attachment identifier.",
+            ])
+        }
+        try ensurePrivateDirectory(location.stateDirectory)
+        try ensurePrivateDirectory(location.attachmentsDirectory)
+        try ensurePrivateDirectory(convDir)
+        let metadata = attachment.metadata
+        let destURL = convDir.appendingPathComponent(metadata.fileName)
+        try writePrivateFile(attachment.data, to: destURL)
+        return metadata
+    }
+
+    public static func loadAttachmentData(
+        conversationId: String,
+        attachment: ImageAttachment,
+        stateURL url: URL? = nil,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Data? {
+        guard let fileURL = attachmentURL(
+            conversationId: conversationId,
+            attachment: attachment,
+            stateURL: url,
+            env: env
+        ) else {
+            return nil
+        }
+        return try? Data(contentsOf: fileURL)
+    }
+
     private static func isOpenRouterModel(_ model: String) -> Bool {
         model.contains("/")
+    }
+
+    private static func parseAttachments(_ raw: Any?) -> [ImageAttachment] {
+        guard let list = raw as? [[String: Any]] else { return [] }
+        return list.compactMap { item in
+            guard let id = item["id"] as? String, isValidAttachmentId(id),
+                  let mediaType = item["mediaType"] as? String, !mediaType.isEmpty,
+                  let width = item["width"] as? Int, width > 0,
+                  let height = item["height"] as? Int, height > 0,
+                  let byteSize = item["byteSize"] as? Int, byteSize >= 0 else {
+                return nil
+            }
+            return ImageAttachment(id: id, mediaType: mediaType, width: width, height: height, byteSize: byteSize)
+        }
     }
 
     private static func parseMessages(_ rawMessages: [[String: Any]]) -> [ChatMessage] {
@@ -125,7 +198,14 @@ public enum StateStore {
                   let text = item["text"] as? String else {
                 return nil
             }
-            return ChatMessage(id: id, role: role, text: text, reasoning: role == "assistant" ? item["reasoning"] as? String : nil)
+            let attachments = role == "user" ? parseAttachments(item["attachments"]) : []
+            return ChatMessage(
+                id: id,
+                role: role,
+                text: text,
+                reasoning: role == "assistant" ? item["reasoning"] as? String : nil,
+                attachments: attachments
+            )
         }
     }
 
@@ -400,7 +480,7 @@ public enum StateStore {
             if let attachmentEntries = try? FileManager.default.contentsOfDirectory(
                 at: attachmentsDirectory,
                 includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
+                options: []
             ) {
                 for entry in attachmentEntries {
                     try StateStore.removeFileIfExists(at: entry)
@@ -421,8 +501,8 @@ public enum StateStore {
             let existed = FileManager.default.fileExists(atPath: fileURL.path)
             if existed {
                 try StateStore.removeFileIfExists(at: fileURL)
-                try removeAttachmentsIfExists(for: id)
             }
+            try removeAttachmentsIfExists(for: id)
             let removedActive = activeRecord?.activeConversationId == id
             try clearActiveStateIfNeeded(activeRecord, removedActive: removedActive, now: now)
             return (existed, removedActive)

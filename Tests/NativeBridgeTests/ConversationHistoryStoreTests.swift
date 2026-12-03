@@ -58,12 +58,12 @@ import Testing
     #expect(initial.conversationId == "conv-newer")
 
     // List History returns newest first.
-    bridge.send(["type": "listHistory"])
+    bridge.send(.listHistory())
     let historyEvent = try #require(await iter.next())
     #expect(historyEvent.type == "history")
     #expect(historyEvent.history?.map(\.id) == ["conv-newer", "conv-older"])
 
-    bridge.send(["type": "openConversation", "conversationId": "conv-older"])
+    bridge.send(.openConversation(conversationId: "conv-older"))
     let opened = try #require(await iter.next())
     #expect(opened.type == "ready")
     #expect(opened.conversationId == "conv-older")
@@ -120,12 +120,12 @@ import Testing
     #expect(initial.type == "unconfigured")
     #expect(initial.conversationId == "conv-2")
 
-    bridge.send(["type": "listHistory"])
+    bridge.send(.listHistory())
     let historyEvent = try #require(await iter.next())
     #expect(historyEvent.type == "history")
     #expect(historyEvent.history?.map(\.id) == ["conv-2", "conv-1"])
 
-    bridge.send(["type": "openConversation", "conversationId": "conv-1"])
+    bridge.send(.openConversation(conversationId: "conv-1"))
     let opened = try #require(await iter.next())
     #expect(opened.type == "unconfigured")
     #expect(opened.conversationId == "conv-1")
@@ -181,7 +181,7 @@ import Testing
     // Open History -> requests listHistory, highlights first entry.
     store.toggleHistory()
     #expect(store.showingHistory)
-    #expect(backend.commands.last == ["type": "listHistory"])
+    #expect(backend.commands.last == .listHistory())
     backend.emit(BridgeEvent(type: "history", history: [entryA, entryB]))
     try await waitForHistoryCondition { store.historyEntries.count == 2 }
     #expect(store.selectedHistoryIndex == 0)
@@ -210,7 +210,7 @@ import Testing
     store.openSelectedHistoryConversation()
     #expect(!store.showingHistory)
     #expect(store.draft.isEmpty)
-    #expect(backend.commands.last == ["type": "openConversation", "conversationId": "conv-b"])
+    #expect(backend.commands.last == .openConversation(conversationId: "conv-b"))
     backend.emit(BridgeEvent(
         type: "ready",
         conversationId: "conv-b",
@@ -251,7 +251,7 @@ import Testing
     store.newChat()
     #expect(!store.showingHistory)
     #expect(store.draft.isEmpty)
-    #expect(backend.commands.last == ["type": "newChat"])
+    #expect(backend.commands.last == .newChat)
     backend.emit(BridgeEvent(type: "ready", conversationId: nil, messages: [], models: models, model: "gpt-6-luna"))
     try await waitForHistoryCondition { store.session.conversationId == nil && store.session.phase == .ready }
 
@@ -380,7 +380,7 @@ import Testing
     let initialOnline = try #require(await onlineIter.next())
     #expect(initialOnline.type == "ready")
 
-    onlineBridge.send(["type": "listHistory", "query": "alfama tram"])
+    onlineBridge.send(.listHistory(query: "alfama tram"))
     let searchEvent = try #require(await onlineIter.next())
     #expect(searchEvent.type == "history")
     #expect(searchEvent.query == "alfama tram")
@@ -388,7 +388,7 @@ import Testing
     #expect(searchEvent.history?.first?.firstMatchingMessageId == "m3")
     #expect(searchEvent.history?.first?.previewMatchRanges.isEmpty == false)
 
-    onlineBridge.send(["type": "openConversation", "conversationId": "conv-lisbon", "scrollToMessageId": "m3"])
+    onlineBridge.send(.openConversation(conversationId: "conv-lisbon", scrollToMessageId: "m3"))
     let openedOnline = try #require(await onlineIter.next())
     #expect(openedOnline.type == "ready")
     #expect(openedOnline.conversationId == "conv-lisbon")
@@ -419,13 +419,13 @@ import Testing
     let initialUnconfigured = try #require(await unconfiguredIter.next())
     #expect(initialUnconfigured.type == "unconfigured")
 
-    unconfiguredBridge.send(["type": "listHistory", "query": "alfama"])
+    unconfiguredBridge.send(.listHistory(query: "alfama"))
     let unconfiguredSearch = try #require(await unconfiguredIter.next())
     #expect(unconfiguredSearch.type == "history")
     #expect(unconfiguredSearch.query == "alfama")
     #expect(unconfiguredSearch.history?.map(\.id) == ["conv-lisbon"])
 
-    unconfiguredBridge.send(["type": "openConversation", "conversationId": "conv-lisbon", "scrollToMessageId": "m3"])
+    unconfiguredBridge.send(.openConversation(conversationId: "conv-lisbon", scrollToMessageId: "m3"))
     let openedUnconfigured = try #require(await unconfiguredIter.next())
     #expect(openedUnconfigured.type == "unconfigured")
     #expect(openedUnconfigured.conversationId == "conv-lisbon")
@@ -465,13 +465,13 @@ import Testing
     #expect(store.showingHistory)
     #expect(store.historyQuery.isEmpty)
     #expect(store.historyFocusToken == initialHistoryFocus + 1)
-    #expect(backend.commands.last == ["type": "listHistory"])
+    #expect(backend.commands.last == .listHistory())
 
     // Typing a query dispatches listHistory with query and ignores stale responses for earlier queries.
     store.updateHistoryQuery("alf")
-    #expect(backend.commands.last == ["type": "listHistory", "query": "alf"])
+    #expect(backend.commands.last == .listHistory(query: "alf"))
     store.updateHistoryQuery("alfama")
-    #expect(backend.commands.last == ["type": "listHistory", "query": "alfama"])
+    #expect(backend.commands.last == .listHistory(query: "alfama"))
 
     let staleEntry = HistoryEntry(id: "conv-stale", title: "Stale", updatedAt: "2026-04-01T10:00:00.000Z", preview: "Alf", model: "gpt-6-luna", messageCount: 1)
     let matchedActive = HistoryEntry(
@@ -507,7 +507,7 @@ import Testing
     #expect(store.showingHistory)
     #expect(store.historyQuery.isEmpty)
     #expect(store.historyFocusToken == focusBeforeClear + 1)
-    #expect(backend.commands.last == ["type": "listHistory"])
+    #expect(backend.commands.last == .listHistory())
 
     // Search again and re-select the CURRENTLY ACTIVE conversation from a non-empty query ->
     // closes History, preserves its draft, sends scrollToMessageId, and updates session.scrollTargetMessageId!
@@ -519,7 +519,7 @@ import Testing
     #expect(!store.showingHistory)
     #expect(store.historyQuery.isEmpty)
     #expect(store.draft == "Unsent draft for active chat")
-    #expect(backend.commands.last == ["type": "openConversation", "conversationId": "conv-a", "scrollToMessageId": "a-m2"])
+    #expect(backend.commands.last == .openConversation(conversationId: "conv-a", scrollToMessageId: "a-m2"))
     backend.emit(BridgeEvent(
         type: "ready",
         conversationId: "conv-a",
@@ -537,7 +537,7 @@ import Testing
     backend.emit(BridgeEvent(type: "history", history: [emptyQueryEntry], query: ""))
     try await waitForHistoryCondition { store.historyEntries == [emptyQueryEntry] }
     store.openSelectedHistoryConversation()
-    #expect(backend.commands.last == ["type": "openConversation", "conversationId": "conv-b"])
+    #expect(backend.commands.last == .openConversation(conversationId: "conv-b"))
     #expect(store.followBottom)
     backend.emit(BridgeEvent(
         type: "ready",

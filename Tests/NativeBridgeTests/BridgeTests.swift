@@ -39,7 +39,7 @@ import ChatCore
  #expect(store.session.canOpenHistory)
 
  try OpenRouterClient.saveConfig(key: "sk-or-test", to: configURL)
- bridge.send(["type": "reloadConfig"])
+ bridge.send(.reloadConfig)
  let updated = try #require(await iter.next())
  #expect(updated.type == "modelsUpdated")
  #expect(updated.models == OpenRouterClient.defaultModels)
@@ -158,20 +158,29 @@ private func visibleDate(_ value:String)->String {
  store.session.receive(BridgeEvent(type:"ready",model:"example/router"))
  store.draft="A router prompt"
  store.send()
+ let firstMessageID=try #require(store.session.messages.last?.id)
  let firstExecutionID=try #require(store.session.executionID)
  store.session.receive(BridgeEvent(type:"error",message:"OpenRouter request failed.",executionID:firstExecutionID))
  #expect(store.session.canRetry)
  store.retry()
  let retryExecutionID=try #require(store.session.executionID)
  #expect(retryExecutionID != firstExecutionID)
- #expect(store.fixtureCommands.suffix(2).allSatisfy { $0["type"] == "send" && $0["text"] == "A router prompt" })
- #expect(store.session.messages.map(\.text) == ["A router prompt","A router prompt"])
+ #expect(store.fixtureCommands.count == 2)
+ if case let .send(text, _, itemId, executionID) = store.fixtureCommands[0] {
+  #expect(text == "A router prompt")
+  #expect(itemId == firstMessageID)
+  #expect(executionID == firstExecutionID)
+ } else {
+  Issue.record("Expected initial .send command")
+ }
+ #expect(store.fixtureCommands[1] == .retry(itemId: firstMessageID, executionID: retryExecutionID))
+ #expect(store.session.messages.map(\.text) == ["A router prompt"])
 
  // Stale events from the earlier failed execution cannot affect the active retry.
  store.session.receive(BridgeEvent(type:"delta",itemId:"late",delta:"Stale",executionID:firstExecutionID))
  store.session.receive(BridgeEvent(type:"done",executionID:firstExecutionID))
  #expect(store.session.streaming)
- #expect(store.session.messages.map(\.text) == ["A router prompt","A router prompt"])
+ #expect(store.session.messages.map(\.text) == ["A router prompt"])
 }
 
 @Test func savedConversationReachesPanelWhileUnconfigured() async throws {
@@ -200,4 +209,109 @@ private func visibleDate(_ value:String)->String {
     #expect(initial?.type == "unconfigured")
     #expect(initial?.messages == [saved])
     #expect(initial?.models == [])
+}
+
+@MainActor
+@Test func chatStoreDispatchesTypedBridgeCommandsForAllActions() throws {
+    let store = ChatStore()
+    store.fixtureMode = true
+    let models = [
+        ChatModel(model: "deepseek/deepseek-v4.1-flash", displayName: "DeepSeek V4.1 Flash"),
+        ChatModel(model: "anthropic/claude-sonnet-4.6", displayName: "Claude Sonnet 4.6"),
+    ]
+    store.receive(BridgeEvent(type: "ready", conversationId: "conv-1", messages: [], models: models, model: models[0].model))
+
+    store.selectModel(models[1].model)
+    #expect(store.fixtureCommands.last == BridgeCommand.selectModel(models[1].model))
+    store.receive(BridgeEvent(type: "modelSelected", model: models[1].model))
+
+    store.draft = "Typed command prompt"
+    store.send()
+    let messageId = try #require(store.session.messages.last?.id)
+    let executionID = try #require(store.session.executionID)
+    #expect(store.fixtureCommands.last == BridgeCommand.send(text: "Typed command prompt", itemId: messageId, executionID: executionID))
+
+    store.interrupt()
+    #expect(store.fixtureCommands.last == BridgeCommand.interrupt(executionID: executionID))
+    store.receive(BridgeEvent(type: "done", conversationId: "conv-1", executionID: executionID))
+
+    store.openHistory()
+    #expect(store.fixtureCommands.last == BridgeCommand.listHistory())
+    store.updateHistoryQuery("lisbon")
+    #expect(store.fixtureCommands.last == BridgeCommand.listHistory(query: "lisbon"))
+    store.openHistoryConversation(id: "conv-2", scrollToMessageId: "m-2")
+    #expect(store.fixtureCommands.last == BridgeCommand.openConversation(conversationId: "conv-2", scrollToMessageId: "m-2"))
+    store.openHistoryConversation(id: "conv-3", scrollToMessageId: "")
+    #expect(store.fixtureCommands.last == BridgeCommand.openConversation(conversationId: "conv-3"))
+
+    let entry = HistoryEntry(id: "conv-2", title: "Lisbon", updatedAt: "2026-05-01T10:00:00.000Z", preview: "Tram 28", model: models[1].model, messageCount: 1)
+    store.openHistory()
+    store.updateHistoryQuery("tram")
+    store.requestDeleteHistoryConversation(entry)
+    store.confirmDeleteHistoryConversation()
+    #expect(store.fixtureCommands.last == BridgeCommand.deleteConversation(conversationId: "conv-2", query: "tram"))
+
+    store.applyHistoryRetention(.days7)
+    #expect(store.fixtureCommands.last == BridgeCommand.applyRetention(.days7, query: "tram"))
+
+    store.clearAllHistory()
+    #expect(store.fixtureCommands.last == BridgeCommand.clearHistory)
+
+    store.newChat()
+    #expect(store.fixtureCommands.last == BridgeCommand.newChat)
+    store.receive(BridgeEvent(type: "ready", conversationId: nil, messages: [], models: models, model: models[1].model))
+
+    let backend = RecordingHistoryBackend()
+    store.fixtureMode = false
+    store.bridge = backend
+    store.reloadConfig()
+    #expect(backend.commands.last == BridgeCommand.reloadConfig)
+}
+
+@Test func bridgeProcessHandlesTypedModelNewChatAndCloseCommands() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("bridge-typed-cmds-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let configURL = root.appendingPathComponent("openrouter.json")
+    let stateURL = root.appendingPathComponent("state.json")
+    try OpenRouterClient.saveConfig(key: "sk-or-test", to: configURL)
+    let saved = ChatMessage(id: "u1", role: "user", text: "Existing message")
+    try StateStore.save(model: OpenRouterClient.defaultModels[0].model, to: stateURL, messages: [saved])
+
+    let bridge = BridgeProcess()
+    let (events, sink) = AsyncStream<BridgeEvent>.makeStream()
+    let timeout = Task {
+        try? await Task.sleep(for: .seconds(5))
+        sink.finish()
+    }
+    defer { timeout.cancel() }
+
+    bridge.start(options: ChatClientOptions(
+        openRouterConfigURL: configURL,
+        stateURL: stateURL,
+        env: [:]
+    )) { sink.yield($0) }
+
+    var iter = events.makeAsyncIterator()
+    let initial = try #require(await iter.next())
+    #expect(initial.type == "ready")
+    #expect(initial.messages == [saved])
+
+    let nextModel = OpenRouterClient.defaultModels[1].model
+    bridge.send(.selectModel(nextModel))
+    let selected = try #require(await iter.next())
+    #expect(selected.type == "modelSelected")
+    #expect(selected.model == nextModel)
+
+    bridge.send(.newChat)
+    let fresh = try #require(await iter.next())
+    #expect(fresh.type == "ready")
+    #expect(fresh.messages == [])
+    #expect(fresh.model == nextModel)
+
+    bridge.send(.close)
+    await withCheckedContinuation { continuation in
+        bridge.close { continuation.resume() }
+    }
 }

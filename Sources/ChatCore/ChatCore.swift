@@ -16,10 +16,14 @@ public struct KeyModifiers: OptionSet, Sendable {
 }
 public enum KeyboardPolicy {
  public enum Action: Equatable {
-  case send,newline,newChat,stop,dismiss,pageUp,pageDown,toggleHistory,closeHistory,historyUp,historyDown,historyOpen,historyDelete,normal
+  case send,newline,newChat,stop,dismiss,pageUp,pageDown,toggleHistory,closeHistory,historyUp,historyDown,historyOpen,historyDelete,dismissLightbox,normal
  }
- public static func action(code:UInt16,modifiers:KeyModifiers,streaming:Bool=false,showingHistory:Bool=false) -> Action {
+ public static func action(code:UInt16,modifiers:KeyModifiers,streaming:Bool=false,showingHistory:Bool=false,showingLightbox:Bool=false) -> Action {
   if code == 13 && modifiers == [.command] {return .dismiss}
+  if showingLightbox {
+   if code == 53 {return .dismissLightbox}
+   return .normal
+  }
   if code == 40 && modifiers == [.command] {return .toggleHistory}
   if showingHistory {
    if code == 53 {return .closeHistory}

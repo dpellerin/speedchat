@@ -140,10 +140,10 @@ extension AppDelegate {
     store.draft="Line one";view.string="Line one";view.setSelectedRange(NSRange(location:8,length:0))
     func event(_ key:UInt16,_ flags:NSEvent.ModifierFlags,_ chars:String)->NSEvent {NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:panel.windowNumber,context:nil,characters:chars,charactersIgnoringModifiers:chars,isARepeat:false,keyCode:key)!}
     view.keyDown(with:event(36,.shift,"\r"));check("Shift Enter inserts native newline",view.string.contains("\n"))
-    view.keyDown(with:event(36,[],"\r"));check("Enter sends exactly one request",store.fixtureCommands.filter{$0["type"] == "send"}.count == 1)
-    store.newChat();check("New chat blocked during streaming",!store.fixtureCommands.contains{$0["type"] == "newChat"})
-    store.interrupt();check("Stop sends interrupt",store.fixtureCommands.last?["type"] == "interrupt")
-    store.session.receive(BridgeEvent(type:"done"));store.newChat();check("New chat available after completion",store.fixtureCommands.last?["type"] == "newChat")
+    view.keyDown(with:event(36,[],"\r"));check("Enter sends exactly one request",store.fixtureCommands.filter{if case .send = $0 {return true};return false}.count == 1)
+    store.newChat();check("New chat blocked during streaming",!store.fixtureCommands.contains(.newChat))
+    store.interrupt();check("Stop sends interrupt",{if case .interrupt = store.fixtureCommands.last {return true};return false}())
+    store.session.receive(BridgeEvent(type:"done"));store.newChat();check("New chat available after completion",store.fixtureCommands.last == .newChat)
    } else {check("Native composer is mounted",false)}
    let savedClipboard=NSPasteboard.general.string(forType:.string)
    NativeActions.copy("SpeedChat smoke clipboard");check("Native clipboard copy",NSPasteboard.general.string(forType:.string) == "SpeedChat smoke clipboard")
@@ -261,7 +261,7 @@ extension AppDelegate {
     let populatedHistoryScrollable=self.panel.contentView.map{hasScrollView($0) && composerIn($0) == nil} ?? false
     check("History opens in-place inside Panel while unconfigured with empty state and compact header",
           self.store.showingHistory && historyWindows.isEmpty && historyHeaderCompact && emptyHistoryRendered && populatedHistoryScrollable &&
-          self.store.fixtureCommands.last?["type"] == "listHistory")
+          self.store.fixtureCommands.last == .listHistory())
     if let content=self.panel.contentView,let bitmap=content.bitmapImageRepForCachingDisplay(in:content.bounds) {content.cacheDisplay(in:content.bounds,to:bitmap);try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/history.png"))}
 
     self.store.moveHistorySelection(1)
@@ -277,7 +277,7 @@ extension AppDelegate {
     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
     check("Selecting a saved conversation while unconfigured opens it in read-only mode scrolled to bottom",
           !self.store.showingHistory && self.store.session.phase == .unconfigured && self.store.session.conversationId == historyB.id &&
-          self.store.fixtureCommands.last == ["type":"openConversation","conversationId":historyB.id] &&
+          self.store.fixtureCommands.last == .openConversation(conversationId:historyB.id) &&
           (self.panel.contentView.map(findProse) ?? []).contains {$0.storage.string == "Final Lisbon recommendation at bottom." && !$0.visibleRect.isEmpty})
 
     // Online ready mode: search bar no-match empty state, inline clear, Esc with query text,
@@ -360,7 +360,7 @@ extension AppDelegate {
     }
     check("Selecting a search match (including active conversation) scrolls to matching message with Latest pill available",
           !self.store.showingHistory &&
-          searchOpenCommand == ["type":"openConversation","conversationId":historyB.id,"scrollToMessageId":"lisbon-1"] &&
+          searchOpenCommand == .openConversation(conversationId:historyB.id,scrollToMessageId:"lisbon-1") &&
           matchedMessageVisible && !self.store.followBottom && self.store.draft == "Unsent Lisbon note")
 
     self.store.openHistory()
@@ -437,8 +437,8 @@ extension AppDelegate {
     let composerAfterDeleteAbandon=self.panel.contentView.flatMap(composerIn)
     check("Confirming deletion removes active conversation, shows empty state when all deleted, and abandons to blank New Chat",
           promptedViaShortcut &&
-          deletedActiveCmd == ["type":"deleteConversation","conversationId":historyB.id] &&
-          deletedLastCmd == ["type":"deleteConversation","conversationId":historyA.id] &&
+          deletedActiveCmd == .deleteConversation(conversationId:historyB.id) &&
+          deletedLastCmd == .deleteConversation(conversationId:historyA.id) &&
           emptyAfterDeleteRendered && emptyAfterDeleteNoScroll &&
           !self.store.showingHistory && self.store.session.conversationId == nil &&
           self.store.session.messages.isEmpty && self.store.draft.isEmpty &&
@@ -459,14 +459,14 @@ extension AppDelegate {
     let cancelledReverted=self.preferences.pendingHistoryConfirmation == nil && self.preferences.historyRetention == .days30
     self.preferences.requestHistoryRetention(.days7)
     self.preferences.confirmHistoryConfirmation()
-    let confirmedPrune=self.store.fixtureCommands.last == ["type":"applyRetention","retention":"7d"]
+    let confirmedPrune=self.store.fixtureCommands.last == .applyRetention(.days7)
     self.preferences.requestClearAllHistory()
     let promptedClearAll=self.preferences.pendingHistoryConfirmation == .clearAll(affectedCount:2)
     let clearAllMessageClean=self.preferences.pendingHistoryConfirmation?.message.localizedCaseInsensitiveContains("Codex") == false
     let singleDeleteMessageClean = !PanelView.deleteConversationMessage(for:historyB.title).localizedCaseInsensitiveContains("Codex")
     let settingsStatusClean = !self.preferences.openRouterStatus.localizedCaseInsensitiveContains("OpenAI")
     self.preferences.confirmHistoryConfirmation()
-    let confirmedClearAll=self.store.fixtureCommands.last == ["type":"clearHistory"]
+    let confirmedClearAll=self.store.fixtureCommands.last == .clearHistory
     self.preferences.historyRetention=savedRetentionPolicy
     if let savedRetentionRaw {self.preferences.defaults.set(savedRetentionRaw,forKey:"historyRetention")}
     else {self.preferences.defaults.removeObject(forKey:"historyRetention")}
@@ -481,6 +481,232 @@ extension AppDelegate {
      if let data=try? JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys]) {try? data.write(to:URL(fileURLWithPath:path+"/report.json"))}
      exit(failures == 0 ? 0 : 1)
     }
+
+    // Image attachments smoke checks (#37)
+    @MainActor func findAttachButtons(_ view:NSView)->[AttachImagesNSButton] {
+     var found=[AttachImagesNSButton]()
+     if let button=view as? AttachImagesNSButton {found.append(button)}
+     for sub in view.subviews {found += findAttachButtons(sub)}
+     return found
+    }
+    let imgSmokeDir=FileManager.default.temporaryDirectory.appendingPathComponent("speedchat-ui-smoke-img-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at:imgSmokeDir,withIntermediateDirectories:true)
+    defer {try? FileManager.default.removeItem(at:imgSmokeDir)}
+    let smokePNGURL=imgSmokeDir.appendingPathComponent("smoke.png")
+    let smokeBadURL=imgSmokeDir.appendingPathComponent("skip.txt")
+    if let rep=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:64,pixelsHigh:48,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0) {
+     NSGraphicsContext.saveGraphicsState()
+     NSGraphicsContext.current=NSGraphicsContext(bitmapImageRep:rep)
+     NSColor.systemBlue.setFill();NSBezierPath(rect:NSRect(x:0,y:0,width:64,height:48)).fill()
+     NSGraphicsContext.restoreGraphicsState()
+     try? rep.representation(using:.png,properties:[:])?.write(to:smokePNGURL)
+    }
+    try? Data("unsupported".utf8).write(to:smokeBadURL)
+    let savedSmokeStateURL=self.store.stateURL
+    let smokeStateURL=imgSmokeDir.appendingPathComponent("state.json")
+    self.store.stateURL=smokeStateURL
+    let missingAttachment=ImageAttachment(id:"missing-img",mediaType:"image/png",width:64,height:48,byteSize:128)
+    let validSavedAttachment:ImageAttachment
+    if let normalized=try? ImageAttachmentNormalizer.normalize(fileURL:smokePNGURL,id:"saved-img"),
+       let savedMeta=try? StateStore.saveAttachment(normalized,conversationId:"smoke-conv",stateURL:smokeStateURL) {
+     validSavedAttachment=savedMeta
+    } else {
+     validSavedAttachment=ImageAttachment(id:"saved-img",mediaType:"image/png",width:64,height:48,byteSize:128)
+    }
+    self.store.session.receive(BridgeEvent(
+     type:"ready",
+     conversationId:"smoke-conv",
+     messages:[
+      ChatMessage(id:"u-img-1",role:"user",text:"Here is a screenshot.",attachments:[validSavedAttachment]),
+      ChatMessage(id:"u-img-missing",role:"user",text:"",attachments:[missingAttachment])
+     ],
+     models:ready.models,
+     model:ready.model
+    ))
+    self.store.draft=""
+    self.store.draftAttachments=[]
+    self.show()
+    try? await Task.sleep(for:.milliseconds(200))
+    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+    let attachButtons=self.panel.contentView.map(findAttachButtons) ?? []
+    let attachBtn=attachButtons.first
+    let attachButtonReady=attachBtn != nil && attachBtn?.isEnabled == true
+    self.store.pickImageFiles={[smokePNGURL,smokeBadURL]}
+    attachBtn?.performClick(nil)
+    try? await Task.sleep(for:.milliseconds(150))
+    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+    let stagedAndNoticed=self.store.draftAttachments.count == 1 && (self.store.attachmentNotice?.contains("unsupported") == true) && self.store.canSendDraft
+    if let content=self.panel.contentView,let bitmap=content.bitmapImageRepForCachingDisplay(in:content.bounds) {
+     content.cacheDisplay(in:content.bounds,to:bitmap)
+     try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/attachments-panel.png"))
+    }
+    let hasUnavailableLabel=self.store.fixtureUnavailableAttachmentIds.contains(missingAttachment.id) || (self.panel.map {accessibleElements($0)} ?? []).contains {el in
+     [el.accessibilityLabel(),el.accessibilityTitle(),el.accessibilityValue() as? String].compactMap{$0}.contains("Image unavailable")
+    }
+    // In-panel image lightbox & Copy checks (#42)
+    @MainActor func findLightboxBackdrops(_ view:NSView)->[LightboxBackdropNSView] {
+     var found=[LightboxBackdropNSView]()
+     if let backdrop=view as? LightboxBackdropNSView {found.append(backdrop)}
+     for sub in view.subviews {found += findLightboxBackdrops(sub)}
+     return found
+    }
+    var draftLightboxOpened=false
+    var draftLightboxEscDismissed=false
+    if let stagedDraft=self.store.draftAttachments.first {
+     self.store.openLightbox(draftAttachment:stagedDraft)
+     try? await Task.sleep(for:.milliseconds(150))
+     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+     let backdrops=self.panel.contentView.map(findLightboxBackdrops) ?? []
+     let extraWindows=NSApp.windows.filter{$0 !== self.panel && $0.isVisible}
+     draftLightboxOpened=self.store.lightboxImage?.id == stagedDraft.id &&
+      backdrops.first?.attachmentId == stagedDraft.id &&
+      extraWindows.isEmpty && self.panel.isKeyWindow
+     if let content=self.panel.contentView,let bitmap=content.bitmapImageRepForCachingDisplay(in:content.bounds) {
+      content.cacheDisplay(in:content.bounds,to:bitmap)
+      try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/lightbox-panel.png"))
+     }
+     let escConsumed:Bool={
+      guard let esc=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:self.panel.windowNumber,context:nil,characters:"\u{1b}",charactersIgnoringModifiers:"\u{1b}",isARepeat:false,keyCode:53) else {return false}
+      return self.handlePanelKeyDown(esc) == nil
+     }()
+     try? await Task.sleep(for:.milliseconds(150))
+     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+     let backdropsAfterEsc=self.panel.contentView.map(findLightboxBackdrops) ?? []
+     let composerAfterLightboxEsc=self.panel.contentView.flatMap(composerIn)
+     draftLightboxEscDismissed=escConsumed && self.store.lightboxImage == nil &&
+      backdropsAfterEsc.isEmpty && self.panel.isVisible && self.panel.isKeyWindow &&
+      composerAfterLightboxEsc != nil && self.panel.firstResponder === composerAfterLightboxEsc
+    }
+    let transcriptLightboxOpened=self.store.openLightbox(attachment:validSavedAttachment)
+    try? await Task.sleep(for:.milliseconds(150))
+    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+    let transcriptBackdrops=self.panel.contentView.map(findLightboxBackdrops) ?? []
+    let transcriptLightboxMounted=transcriptLightboxOpened && transcriptBackdrops.first?.attachmentId == validSavedAttachment.id
+    if let backdrop=transcriptBackdrops.first,
+       let click=NSEvent.mouseEvent(with:.leftMouseDown,location:NSPoint(x:8,y:8),modifierFlags:[],timestamp:0,windowNumber:self.panel.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1) {
+     backdrop.mouseDown(with:click)
+    }
+    try? await Task.sleep(for:.milliseconds(100))
+    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+    let transcriptLightboxBackdropDismissed=self.store.lightboxImage == nil &&
+     (self.panel.contentView.map(findLightboxBackdrops) ?? []).isEmpty
+    check("In-panel image lightbox opens for composer and transcript thumbnails without extra windows and dismisses on Esc or outside click",
+          draftLightboxOpened && draftLightboxEscDismissed && transcriptLightboxMounted && transcriptLightboxBackdropDismissed)
+
+    let savedCopyClipboard=NSPasteboard.general.string(forType:.string)
+    let textWithImageMsg=ChatMessage(id:"u-copy-text",role:"user",text:"Here is a screenshot.",attachments:[validSavedAttachment])
+    let imageOnlyMsg=ChatMessage(id:"u-copy-img",role:"user",text:"",attachments:[validSavedAttachment])
+    let copiedTextOK=NativeActions.copyMessage(textWithImageMsg,loadAttachmentData:{self.store.loadAttachmentData(for:$0)}) &&
+     NSPasteboard.general.string(forType:.string) == "Here is a screenshot." &&
+     NSPasteboard.general.data(forType:.png) == nil
+    let copiedImageOK=NativeActions.copyMessage(imageOnlyMsg,loadAttachmentData:{self.store.loadAttachmentData(for:$0)}) &&
+     NSPasteboard.general.string(forType:.string) == nil &&
+     NSPasteboard.general.data(forType:.png) != nil &&
+     NSImage(pasteboard:.general) != nil
+    if let savedCopyClipboard {NativeActions.copy(savedCopyClipboard)} else {NSPasteboard.general.clearContents()}
+    check("Message Copy button copies text when present and copies first image for image-only user messages",
+          copiedTextOK && copiedImageOK)
+
+    let beforeSendCount=self.store.fixtureCommands.count
+    self.store.send()
+    let sentImageOnly:Bool={
+     guard self.store.fixtureCommands.count == beforeSendCount+1,
+           case let .send(text,attachments,_,_)=self.store.fixtureCommands.last else {return false}
+     return text.isEmpty && attachments.count == 1 && self.store.draftAttachments.isEmpty
+    }()
+    self.store.pickImageFiles=nil
+    self.store.stateURL=savedSmokeStateURL
+    check("Composer attach button stages normalized images via injectable hook, shows skip notice, and sends image-only message",
+          attachButtonReady && stagedAndNoticed && sentImageOnly)
+    check("Transcript renders missing image attachment as Image unavailable placeholder",hasUnavailableLabel)
+
+    // Paste (⌘V) precedence & drag-and-drop staging smoke checks (#38)
+    @MainActor func findComposerTextView(_ view:NSView)->ComposerTextView? {
+     if let tv=view as? ComposerTextView {return tv}
+     for sub in view.subviews {if let found=findComposerTextView(sub) {return found}}
+     return nil
+    }
+    let smokePNGData=(try? Data(contentsOf:smokePNGURL)) ?? Data()
+    self.store.draft=""
+    self.store.draftAttachments=[]
+    self.store.attachmentNotice=nil
+    try? await Task.sleep(for:.milliseconds(50))
+    self.panel.contentView?.layoutSubtreeIfNeeded()
+
+    let composerTextView=self.panel.contentView.flatMap(findComposerTextView)
+    let savedPasteboardString=NSPasteboard.general.string(forType:.string)
+    var pasteImageOverCompanionOK=false
+    var pasteFinderFileOverNameOK=false
+    var pastePlainTextFallbackOK=false
+    if let composerTextView,!smokePNGData.isEmpty {
+     let pb=NSPasteboard.general
+     let pasteMenuItem=NSMenuItem(title:"Paste",action:#selector(NSText.paste(_:)),keyEquivalent:"v")
+
+     // 1. Clipboard image data + companion browser URL/text -> attaches image without pasting text
+     pb.clearContents()
+     let browserItem=NSPasteboardItem()
+     browserItem.setData(smokePNGData,forType:.png)
+     browserItem.setString("https://example.com/smoke.png",forType:.URL)
+     browserItem.setString("https://example.com/smoke.png",forType:.string)
+     pb.writeObjects([browserItem])
+     let validatesImagePaste=composerTextView.validateUserInterfaceItem(pasteMenuItem)
+     composerTextView.paste(nil)
+     try? await Task.sleep(for:.milliseconds(50))
+     pasteImageOverCompanionOK=validatesImagePaste && self.store.draftAttachments.count == 1 && composerTextView.string.isEmpty && self.store.draft.isEmpty
+
+     // 2. Finder-copied image file URL + companion filename -> attaches image without pasting filename
+     pb.clearContents()
+     let finderItem=NSPasteboardItem()
+     finderItem.setString(smokePNGURL.absoluteString,forType:.fileURL)
+     finderItem.setString("smoke.png",forType:.string)
+     pb.writeObjects([finderItem])
+     composerTextView.paste(nil)
+     try? await Task.sleep(for:.milliseconds(50))
+     pasteFinderFileOverNameOK=self.store.draftAttachments.count == 2 && composerTextView.string.isEmpty && self.store.draft.isEmpty
+
+     // 3. Plain text clipboard -> delegates to super.paste and inserts text normally
+     pb.clearContents()
+     pb.setString("Pasted plain text",forType:.string)
+     composerTextView.paste(nil)
+     try? await Task.sleep(for:.milliseconds(50))
+     pastePlainTextFallbackOK=composerTextView.string == "Pasted plain text" && self.store.draftAttachments.count == 2
+
+     pb.clearContents()
+     if let savedPasteboardString {pb.setString(savedPasteboardString,forType:.string)}
+    }
+    check("Composer paste: prioritizes clipboard image data and Finder image URL over companion text",
+          pasteImageOverCompanionOK && pasteFinderFileOverNameOK)
+    check("Composer paste: falls through to plain text when clipboard has no image",
+          pastePlainTextFallbackOK)
+
+    self.store.draft=""
+    self.store.draftAttachments=[]
+    self.store.attachmentNotice=nil
+    var panelDropOK=false
+    var composerDropOK=false
+    if let panelDropView=self.panel.contentView as? PanelDropHostingView<PanelView>,
+       let composerTextView,!smokePNGData.isEmpty {
+     let dropImgItem=NSPasteboardItem()
+     dropImgItem.setString(smokePNGURL.absoluteString,forType:.fileURL)
+     let dropBadItem=NSPasteboardItem()
+     dropBadItem.setString(smokeBadURL.absoluteString,forType:.fileURL)
+
+     let panelEntered=panelDropView.handleDropEntered(items:[dropImgItem,dropBadItem]) == .copy && self.store.isDropTargeted
+     let panelPerformed=panelDropView.handlePerformDrop(items:[dropImgItem,dropBadItem])
+     panelDropOK=panelEntered && panelPerformed && !self.store.isDropTargeted && self.store.draftAttachments.count == 1 && (self.store.attachmentNotice?.contains("unsupported") == true)
+
+     let dropDataItem=NSPasteboardItem()
+     dropDataItem.setData(smokePNGData,forType:.png)
+     let composerEntered=composerTextView.handleDropEntered(items:[dropDataItem]) == .copy && self.store.isDropTargeted
+     let composerPerformed=composerTextView.handlePerformDrop(items:[dropDataItem])
+     composerDropOK=composerEntered && composerPerformed && !self.store.isDropTargeted && self.store.draftAttachments.count == 2
+    }
+    self.store.draft=""
+    self.store.draftAttachments=[]
+    self.store.attachmentNotice=nil
+    check("Panel and composer drag-and-drop stage valid images, toggle drop feedback, and show skip notice for mixed drops",
+          panelDropOK && composerDropOK)
+
     let linkFixtures=[
      ("single-line","Read the [example source](https://example.com) here."),
      ("wrapped","A **bold** introduction with *emphasis* and `inline code` before a link. "+String(repeating:"More prose before the source. ",count:6)+"[A long example source label that wraps across multiple lines and keeps every visible word clickable](https://example.com)"),
