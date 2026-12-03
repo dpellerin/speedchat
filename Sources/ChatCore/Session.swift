@@ -75,6 +75,7 @@ public struct BridgeEvent: Codable, Sendable {
     public var executionID: UUID?
     public var history: [HistoryEntry]?
     public var clearedActiveConversation: Bool?
+    public var removedConversationIds: [String]?
     public var query: String?
     public var scrollToMessageId: String?
 
@@ -96,6 +97,7 @@ public struct BridgeEvent: Codable, Sendable {
         executionID: UUID? = nil,
         history: [HistoryEntry]? = nil,
         clearedActiveConversation: Bool? = nil,
+        removedConversationIds: [String]? = nil,
         query: String? = nil,
         scrollToMessageId: String? = nil
     ) {
@@ -116,6 +118,7 @@ public struct BridgeEvent: Codable, Sendable {
         self.executionID = executionID
         self.history = history
         self.clearedActiveConversation = clearedActiveConversation
+        self.removedConversationIds = removedConversationIds
         self.query = query
         self.scrollToMessageId = scrollToMessageId
     }
