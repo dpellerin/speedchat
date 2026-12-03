@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -222,5 +223,154 @@ private func makeTestPNG(width: Int = 40, height: Int = 30, transparent: Bool = 
     let cid = try #require(store.session.conversationId)
     let diskBytes = StateStore.loadAttachmentData(conversationId: cid, attachment: staged.metadata, stateURL: stateURL)
     #expect(diskBytes == staged.data)
+}
+
+@Test @MainActor func chatStoreOpensAndDismissesLightboxForDraftAndTranscriptAttachments() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("speedchat-lightbox-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let stateURL = dir.appendingPathComponent("state.json")
+    let img1URL = dir.appendingPathComponent("draft.png")
+    let img2URL = dir.appendingPathComponent("saved.png")
+    try makeTestPNG(width: 44, height: 32, transparent: true).write(to: img1URL)
+    try makeTestPNG(width: 60, height: 40, transparent: false).write(to: img2URL)
+
+    let normalizedSaved = try ImageAttachmentNormalizer.normalize(fileURL: img2URL, id: "saved-att")
+    let savedMeta = try StateStore.saveAttachment(normalizedSaved, conversationId: "conv-lb", stateURL: stateURL)
+    let missingMeta = ImageAttachment(id: "missing-att", mediaType: "image/png", width: 32, height: 32, byteSize: 64)
+
+    let store = ChatStore()
+    store.fixtureMode = true
+    store.stateURL = stateURL
+    store.receive(BridgeEvent(
+        type: "ready",
+        conversationId: "conv-lb",
+        messages: [
+            ChatMessage(id: "u1", role: "user", text: "Check these", attachments: [savedMeta, missingMeta])
+        ],
+        models: [ChatModel(model: "openai/gpt-4.1-mini", displayName: "GPT-4.1 Mini")],
+        model: "openai/gpt-4.1-mini"
+    ))
+
+    // Open lightbox from composer draft attachment
+    store.attachImageFiles([img1URL])
+    let staged = try #require(store.draftAttachments.first)
+    store.openLightbox(draftAttachment: staged)
+    #expect(store.lightboxImage == LightboxImage(
+        id: staged.id,
+        data: staged.data,
+        mediaType: staged.mediaType,
+        width: staged.width,
+        height: staged.height
+    ))
+
+    // Dismissing lightbox clears it and refocuses composer
+    let focusBeforeDismiss = store.focusToken
+    store.dismissLightbox()
+    #expect(store.lightboxImage == nil)
+    #expect(store.focusToken == focusBeforeDismiss + 1)
+
+    // Removing the viewed draft attachment clears lightbox
+    store.openLightbox(draftAttachment: staged)
+    store.removeDraftAttachment(id: staged.id)
+    #expect(store.lightboxImage == nil)
+
+    // Missing transcript attachment does not open lightbox
+    #expect(!store.openLightbox(attachment: missingMeta))
+    #expect(store.lightboxImage == nil)
+
+    // Persisted transcript attachment opens lightbox with disk bytes
+    #expect(store.openLightbox(attachment: savedMeta))
+    #expect(store.lightboxImage == LightboxImage(
+        id: savedMeta.id,
+        data: normalizedSaved.data,
+        mediaType: savedMeta.mediaType,
+        width: savedMeta.width,
+        height: savedMeta.height
+    ))
+
+    // Hiding panel clears lightbox
+    store.hide()
+    #expect(store.lightboxImage == nil)
+
+    // Opening history clears lightbox
+    #expect(store.openLightbox(attachment: savedMeta))
+    store.openHistory()
+    #expect(store.lightboxImage == nil)
+    store.closeHistory()
+
+    // New chat clears lightbox
+    #expect(store.openLightbox(attachment: savedMeta))
+    store.newChat()
+    #expect(store.lightboxImage == nil)
+}
+
+@Test @MainActor func copyMessageCopiesTextWhenPresentAndFirstImageForImageOnlyUserMessages() throws {
+    @MainActor final class RecordingPasteboard: PasteboardTarget {
+        var string: String?
+        var pngData: Data?
+        var tiffData: Data?
+        func writeString(_ text: String) -> Bool {
+            string = text
+            pngData = nil
+            tiffData = nil
+            return true
+        }
+        func writeImage(pngData: Data?, tiffData: Data?) -> Bool {
+            guard pngData != nil || tiffData != nil else { return false }
+            string = nil
+            self.pngData = pngData
+            self.tiffData = tiffData
+            return true
+        }
+    }
+
+    let pasteboard = RecordingPasteboard()
+
+    let firstData = try makeTestPNG(width: 48, height: 32, transparent: true)
+    let secondNormalized = try ImageAttachmentNormalizer.normalize(data: try makeTestPNG(width: 80, height: 60, transparent: false), id: "att-2")
+    let firstAtt = ImageAttachment(id: "att-1", mediaType: "image/png", width: 48, height: 32, byteSize: firstData.count)
+    let secondAtt = secondNormalized.metadata
+    let missingAtt = ImageAttachment(id: "att-missing", mediaType: "image/png", width: 20, height: 20, byteSize: 64)
+
+    let loader: (ImageAttachment) -> Data? = { att in
+        switch att.id {
+        case "att-1": return firstData
+        case "att-2": return secondNormalized.data
+        default: return nil
+        }
+    }
+
+    // 1. User message with text AND image still copies text
+    let textAndImage = ChatMessage(id: "u1", role: "user", text: "Caption with screenshot", attachments: [firstAtt])
+    #expect(NativeActions.copyMessage(textAndImage, loadAttachmentData: loader, to: pasteboard))
+    #expect(pasteboard.string == "Caption with screenshot")
+    #expect(pasteboard.pngData == nil)
+
+    // 2. Image-only user message copies the first image to pasteboard
+    let imageOnly = ChatMessage(id: "u2", role: "user", text: "", attachments: [firstAtt, secondAtt])
+    #expect(NativeActions.copyMessage(imageOnly, loadAttachmentData: loader, to: pasteboard))
+    #expect(pasteboard.string == nil)
+    let copiedPNG = try #require(pasteboard.pngData)
+    let copiedRep = try #require(NSBitmapImageRep(data: copiedPNG))
+    #expect(copiedRep.pixelsWide == 48)
+    #expect(copiedRep.pixelsHigh == 32)
+    #expect(pasteboard.tiffData != nil)
+
+    // 3. Image-only user message with missing first image falls back to next available image (JPEG -> PNG + TIFF)
+    let missingFirst = ChatMessage(id: "u3", role: "user", text: "   ", attachments: [missingAtt, secondAtt])
+    #expect(NativeActions.copyMessage(missingFirst, loadAttachmentData: loader, to: pasteboard))
+    let fallbackPNG = try #require(pasteboard.pngData)
+    let fallbackRep = try #require(NSBitmapImageRep(data: fallbackPNG))
+    #expect(fallbackRep.pixelsWide == 80)
+    #expect(fallbackRep.pixelsHigh == 60)
+    #expect(pasteboard.tiffData != nil)
+
+    // 4. Image-only user message with all missing attachments returns false without wiping pasteboard
+    NativeActions.copy("keep me", to: pasteboard)
+    let allMissing = ChatMessage(id: "u4", role: "user", text: "", attachments: [missingAtt])
+    #expect(!NativeActions.copyMessage(allMissing, loadAttachmentData: loader, to: pasteboard))
+    #expect(pasteboard.string == "keep me")
 }
 

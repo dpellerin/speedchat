@@ -64,29 +64,34 @@ import ChatCore
   createMainMenu()
   if !fixture {do {try hotkey.register(preferences.hotkey)} catch {preferences.error=error.localizedDescription};createMenu()}
   keyMonitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown) { [weak self] event in
-   guard let self,self.panel.isKeyWindow,self.panel.attachedSheet == nil,self.store.pendingDeleteEntry == nil,!(self.panel.firstResponder is RecorderButton) else {return event}
-   switch KeyboardPolicy.action(
-    code:event.keyCode,
-    modifiers:event.modifierFlags.chatModifiers,
-    streaming:self.store.session.streaming,
-    showingHistory:self.store.showingHistory
-   ) {
-   case .toggleHistory:self.store.toggleHistory();return nil
-   case .closeHistory:self.store.closeHistory();return nil
-   case .historyUp:self.store.moveHistorySelection(-1);return nil
-   case .historyDown:self.store.moveHistorySelection(1);return nil
-   case .historyOpen:self.store.openSelectedHistoryConversation();return nil
-   case .historyDelete:return self.store.requestDeleteSelectedHistoryConversation() ? nil : event
-   case .newChat:self.store.newChat();return nil
-   case .stop:self.store.interrupt();return nil
-   case .dismiss:self.hide();return nil
-   case .pageUp:self.scroll.page(-1);return nil
-   case .pageDown:self.scroll.page(1);return nil
-   default:return event
-   }
+   self?.handlePanelKeyDown(event) ?? event
   }
   show()
   if fixture {Task { @MainActor in try? await Task.sleep(for:.milliseconds(700));await self.runUISmoke() }}
+ }
+ func handlePanelKeyDown(_ event:NSEvent) -> NSEvent? {
+  guard panel.isKeyWindow,panel.attachedSheet == nil,store.pendingDeleteEntry == nil,!(panel.firstResponder is RecorderButton) else {return event}
+  switch KeyboardPolicy.action(
+   code:event.keyCode,
+   modifiers:event.modifierFlags.chatModifiers,
+   streaming:store.session.streaming,
+   showingHistory:store.showingHistory,
+   showingLightbox:store.lightboxImage != nil
+  ) {
+  case .dismissLightbox:store.dismissLightbox();return nil
+  case .toggleHistory:store.toggleHistory();return nil
+  case .closeHistory:store.closeHistory();return nil
+  case .historyUp:store.moveHistorySelection(-1);return nil
+  case .historyDown:store.moveHistorySelection(1);return nil
+  case .historyOpen:store.openSelectedHistoryConversation();return nil
+  case .historyDelete:return store.requestDeleteSelectedHistoryConversation() ? nil : event
+  case .newChat:store.newChat();return nil
+  case .stop:store.interrupt();return nil
+  case .dismiss:hide();return nil
+  case .pageUp:scroll.page(-1);return nil
+  case .pageDown:scroll.page(1);return nil
+  default:return event
+  }
  }
  func applyPreferences() {
   store.developerMetrics=preferences.metrics

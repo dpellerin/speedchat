@@ -8,11 +8,20 @@ struct ComposerDraft: Equatable {
  var isEmpty:Bool {text.isEmpty && attachments.isEmpty}
 }
 
+struct LightboxImage: Equatable {
+ let id:String
+ let data:Data
+ let mediaType:String
+ let width:Int
+ let height:Int
+}
+
 @MainActor final class ChatStore: ObservableObject {
  @Published var session=ChatSession()
  @Published var draft=""
  @Published var draftAttachments=[DraftImageAttachment]()
  @Published var attachmentNotice:String?
+ @Published var lightboxImage:LightboxImage?
  @Published var composerHeight:CGFloat=48
  @Published var focusToken=0
  @Published var followBottom=true
@@ -62,7 +71,7 @@ struct ComposerDraft: Equatable {
   if !showingHistory {focusToken += 1}
  }
  func hide() {
-  showingHistory=false;historyQuery="";pendingDeleteEntry=nil
+  showingHistory=false;historyQuery="";pendingDeleteEntry=nil;lightboxImage=nil
   resetDeletedActiveConversationIfNeeded()
   hiddenAt=Date();scheduleIdle()
  }
@@ -86,7 +95,7 @@ struct ComposerDraft: Equatable {
  }
  func connect() {
   guard !quitting else {return}
-  showingHistory=false;historyQuery="";pendingDeleteEntry=nil;activeConversationDeletedInHistory=false
+  showingHistory=false;historyQuery="";pendingDeleteEntry=nil;lightboxImage=nil;activeConversationDeletedInHistory=false
   stop();session.connecting()
   guard let teardown else {startBridge();return}
   let current=generation
@@ -138,7 +147,7 @@ struct ComposerDraft: Equatable {
    pendingAttachmentData.removeAll()
    if event.clearedActiveConversation == true {
     if let oldId=session.conversationId {draftsByConversation.removeValue(forKey:oldId)}
-    draft="";draftAttachments=[];attachmentNotice=nil;blankDraft=ComposerDraft();followBottom=true;activeConversationDeletedInHistory=false
+    draft="";draftAttachments=[];attachmentNotice=nil;lightboxImage=nil;blankDraft=ComposerDraft();followBottom=true;activeConversationDeletedInHistory=false
    } else if event.conversationId == nil {
     activeConversationDeletedInHistory=false
    }
@@ -223,10 +232,38 @@ struct ComposerDraft: Equatable {
  }
  func removeDraftAttachment(id:String) {
   draftAttachments.removeAll {$0.id == id}
+  if lightboxImage?.id == id {lightboxImage=nil}
   attachmentNotice=nil
  }
  func dismissAttachmentNotice() {
   attachmentNotice=nil
+ }
+ func openLightbox(draftAttachment:DraftImageAttachment) {
+  guard NSImage(data:draftAttachment.data) != nil else {return}
+  lightboxImage=LightboxImage(
+   id:draftAttachment.id,
+   data:draftAttachment.data,
+   mediaType:draftAttachment.mediaType,
+   width:draftAttachment.width,
+   height:draftAttachment.height
+  )
+ }
+ @discardableResult
+ func openLightbox(attachment:ImageAttachment) -> Bool {
+  guard let data=loadAttachmentData(for:attachment),NSImage(data:data) != nil else {return false}
+  lightboxImage=LightboxImage(
+   id:attachment.id,
+   data:data,
+   mediaType:attachment.mediaType,
+   width:attachment.width,
+   height:attachment.height
+  )
+  return true
+ }
+ func dismissLightbox() {
+  guard lightboxImage != nil else {return}
+  lightboxImage=nil
+  if shouldFocusComposer() && !showingHistory {focusToken += 1}
  }
  func loadAttachmentData(for attachment:ImageAttachment) -> Data? {
   if let cached=pendingAttachmentData[attachment.id] {
@@ -242,7 +279,7 @@ struct ComposerDraft: Equatable {
         let executionID=session.executionID else {return}
   for item in staged {pendingAttachmentData[item.id]=item.data}
   if let cid=session.conversationId {draftsByConversation.removeValue(forKey:cid)} else {blankDraft=ComposerDraft()}
-  draft="";draftAttachments=[];attachmentNotice=nil;followBottom=true
+  draft="";draftAttachments=[];attachmentNotice=nil;lightboxImage=nil;followBottom=true
   command(.send(text:text,attachments:staged,itemId:id,executionID:executionID))
  }
  func newChat() {
@@ -252,7 +289,7 @@ struct ComposerDraft: Equatable {
    if snapshot.isEmpty {draftsByConversation.removeValue(forKey:cid)}
    else {draftsByConversation[cid]=snapshot}
   }
-  blankDraft=ComposerDraft();draft="";draftAttachments=[];attachmentNotice=nil;pendingAttachmentData.removeAll()
+  blankDraft=ComposerDraft();draft="";draftAttachments=[];attachmentNotice=nil;lightboxImage=nil;pendingAttachmentData.removeAll()
   showingHistory=false;historyQuery="";pendingDeleteEntry=nil;activeConversationDeletedInHistory=false;followBottom=true;command(.newChat)
  }
  func clearScrollTarget() {
@@ -267,6 +304,7 @@ struct ComposerDraft: Equatable {
  func openHistory() {
   guard session.canOpenHistory else {return}
   clearScrollTarget()
+  lightboxImage=nil
   showingHistory=true
   historyQuery=""
   pendingDeleteEntry=nil
@@ -289,6 +327,7 @@ struct ComposerDraft: Equatable {
  func closeHistory() {
   guard showingHistory else {return}
   showingHistory=false
+  lightboxImage=nil
   historyQuery=""
   pendingDeleteEntry=nil
   resetDeletedActiveConversationIfNeeded()
@@ -313,6 +352,7 @@ struct ComposerDraft: Equatable {
    applyDraft(draftsByConversation[id] ?? ComposerDraft())
   }
   showingHistory=false
+  lightboxImage=nil
   historyQuery=""
   pendingDeleteEntry=nil
   activeConversationDeletedInHistory=false

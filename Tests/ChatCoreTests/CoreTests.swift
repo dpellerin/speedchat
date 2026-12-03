@@ -46,6 +46,15 @@ import Foundation
  #expect(KeyboardPolicy.action(code:8,modifiers:[.command]) == .normal)
 }
 
+@Test func keyboardLightboxDismissesOnEscapeAndBlocksOtherPanelShortcuts() {
+ #expect(KeyboardPolicy.action(code:53,modifiers:[],streaming:false,showingHistory:false,showingLightbox:true) == .dismissLightbox)
+ #expect(KeyboardPolicy.action(code:53,modifiers:[],streaming:true,showingHistory:false,showingLightbox:true) == .dismissLightbox)
+ #expect(KeyboardPolicy.action(code:13,modifiers:[.command],streaming:false,showingHistory:false,showingLightbox:true) == .dismiss)
+ #expect(KeyboardPolicy.action(code:40,modifiers:[.command],streaming:false,showingHistory:false,showingLightbox:true) == .normal)
+ #expect(KeyboardPolicy.action(code:45,modifiers:[.command],streaming:false,showingHistory:false,showingLightbox:true) == .normal)
+ #expect(KeyboardPolicy.action(code:36,modifiers:[],streaming:false,showingHistory:false,showingLightbox:true) == .normal)
+}
+
 @Test func fencedCodePartsIncludeUnfinishedStreamingBlock() {
  let parts=MarkdownBlocks.parse("Hello **world**\n```swift\nlet x = 1\n```\nAfter\n```math\nx²")
  #expect(parts.count == 4); #expect(parts[1].code); #expect(parts[1].language == "swift"); #expect(parts[1].text == "let x = 1")

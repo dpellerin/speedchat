@@ -2,8 +2,67 @@ import SwiftUI
 import AppKit
 import ChatCore
 
+@MainActor protocol PasteboardTarget: AnyObject {
+ func writeString(_ text:String) -> Bool
+ func writeImage(pngData:Data?,tiffData:Data?) -> Bool
+}
+
+@MainActor final class SystemPasteboardTarget: PasteboardTarget {
+ let pasteboard:NSPasteboard
+ init(_ pasteboard:NSPasteboard = .general) {self.pasteboard=pasteboard}
+ func writeString(_ text:String) -> Bool {
+  pasteboard.clearContents()
+  return pasteboard.setString(text,forType:.string)
+ }
+ func writeImage(pngData:Data?,tiffData:Data?) -> Bool {
+  guard pngData != nil || tiffData != nil else {return false}
+  pasteboard.clearContents()
+  let item=NSPasteboardItem()
+  if let pngData {item.setData(pngData,forType:.png)}
+  if let tiffData {item.setData(tiffData,forType:.tiff)}
+  return pasteboard.writeObjects([item])
+ }
+}
+
 @MainActor enum NativeActions {
- static func copy(_ text:String) {NSPasteboard.general.clearContents();NSPasteboard.general.setString(text,forType:.string)}
+ static func copy(_ text:String,to target:any PasteboardTarget = SystemPasteboardTarget()) {
+  _ = target.writeString(text)
+ }
+ @discardableResult
+ static func copyImageData(_ data:Data,mediaType:String,to target:any PasteboardTarget = SystemPasteboardTarget()) -> Bool {
+  guard let image=NSImage(data:data) else {return false}
+  let tiff=image.tiffRepresentation
+  let png:Data?
+  if mediaType == "image/png" {
+   png=data
+  } else if let tiff,let rep=NSBitmapImageRep(data:tiff) {
+   png=rep.representation(using:.png,properties:[:])
+  } else {
+   png=nil
+  }
+  return target.writeImage(pngData:png,tiffData:tiff)
+ }
+ @discardableResult
+ static func copyMessage(
+  _ message:ChatMessage,
+  loadAttachmentData:(ImageAttachment)->Data?,
+  to target:any PasteboardTarget = SystemPasteboardTarget()
+ ) -> Bool {
+  if !message.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+   return target.writeString(message.text)
+  }
+  guard message.role == "user",!message.attachments.isEmpty else {
+   guard !message.text.isEmpty else {return false}
+   return target.writeString(message.text)
+  }
+  for attachment in message.attachments {
+   if let data=loadAttachmentData(attachment),
+      copyImageData(data,mediaType:attachment.mediaType,to:target) {
+    return true
+   }
+  }
+  return false
+ }
  static func open(_ url:URL) -> Bool {guard let safe=LinkPolicy.url(url.absoluteString) else {return false};return NSWorkspace.shared.open(safe)}
  static func inline(_ text:String) -> AttributedString {
   var value=(try? AttributedString(markdown:text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
@@ -153,20 +212,25 @@ struct ProseView:View {
 struct MessageAttachmentStrip:View {
  let attachments:[ImageAttachment]
  let loadAttachmentData:(ImageAttachment)->Data?
+ var onSelectAttachment:((ImageAttachment)->Void)?
  var onUnavailable:((String)->Void)?
  var body:some View {
   ScrollView(.horizontal,showsIndicators:false) {
    HStack(spacing:8) {
     ForEach(attachments) {attachment in
      if let data=loadAttachmentData(attachment),let image=NSImage(data:data) {
-      Image(nsImage:image)
-       .resizable()
-       .scaledToFill()
-       .frame(width:88,height:88)
-       .clipShape(RoundedRectangle(cornerRadius:10))
-       .overlay(RoundedRectangle(cornerRadius:10).stroke(Color.secondary.opacity(0.22),lineWidth:1))
-       .accessibilityLabel("Attached image")
-       .accessibilityIdentifier("speedchat-message-attachment-\(attachment.id)")
+      Button {onSelectAttachment?(attachment)} label:{
+       Image(nsImage:image)
+        .resizable()
+        .scaledToFill()
+        .frame(width:88,height:88)
+        .clipShape(RoundedRectangle(cornerRadius:10))
+        .overlay(RoundedRectangle(cornerRadius:10).stroke(Color.secondary.opacity(0.22),lineWidth:1))
+      }
+      .buttonStyle(.plain)
+      .help("Preview image")
+      .accessibilityLabel("Preview attached image")
+      .accessibilityIdentifier("speedchat-message-attachment-\(attachment.id)")
      } else {
       VStack(spacing:4) {
        Image(systemName:"photo")
@@ -193,13 +257,24 @@ struct MessageAttachmentStrip:View {
 struct MessageView:View {
  let message:ChatMessage
  var loadAttachmentData:(ImageAttachment)->Data?={_ in nil}
+ var onSelectAttachment:((ImageAttachment)->Void)?
  var onUnavailableAttachment:((String)->Void)?
+ private var isImageOnlyUserMessage:Bool {
+  message.role == "user" && message.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && !message.attachments.isEmpty
+ }
  var body:some View {
   VStack(alignment:.leading,spacing:10) {
-   HStack {Text(message.role == "user" ? "You" : "SpeedChat").font(.caption.weight(.semibold)).foregroundStyle(.secondary);Spacer();Button {NativeActions.copy(message.text)} label:{Image(systemName:"doc.on.doc")}.buttonStyle(.plain).help("Copy message").accessibilityLabel("Copy message")}
+   HStack {
+    Text(message.role == "user" ? "You" : "SpeedChat").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+    Spacer()
+    Button {_ = NativeActions.copyMessage(message,loadAttachmentData:loadAttachmentData)} label:{Image(systemName:"doc.on.doc")}
+     .buttonStyle(.plain)
+     .help(isImageOnlyUserMessage ? "Copy image" : "Copy message")
+     .accessibilityLabel("Copy message")
+   }
    if message.role == "user" {
     if !message.attachments.isEmpty {
-     MessageAttachmentStrip(attachments:message.attachments,loadAttachmentData:loadAttachmentData,onUnavailable:onUnavailableAttachment)
+     MessageAttachmentStrip(attachments:message.attachments,loadAttachmentData:loadAttachmentData,onSelectAttachment:onSelectAttachment,onUnavailable:onUnavailableAttachment)
     }
     if !message.text.isEmpty {
      Text(message.text).font(.system(size:15)).textSelection(.enabled)
@@ -228,19 +303,24 @@ struct PanelView:View {
  private typealias ViewState<Value> = SwiftUI.State<Value>
  @ViewState private var showingErrorDetails=false
  var body:some View {
-  VStack(spacing:0) {
-   header
-   Divider()
-   if store.showingHistory {
-    historySearchBar
+  ZStack {
+   VStack(spacing:0) {
+    header
     Divider()
-    historyList
-    Divider()
-    historyFooter
-   } else {
-    transcript
-    Divider()
-    footer
+    if store.showingHistory {
+     historySearchBar
+     Divider()
+     historyList
+     Divider()
+     historyFooter
+    } else {
+     transcript
+     Divider()
+     footer
+    }
+   }
+   if let lightbox=store.lightboxImage {
+    ImageLightboxOverlay(image:lightbox,dismiss:{store.dismissLightbox()})
    }
   }
    .frame(minWidth:400,minHeight:460)
@@ -405,7 +485,7 @@ struct PanelView:View {
     ScrollView {
      LazyVStack(alignment:.leading,spacing:18) {
       if store.session.messages.isEmpty {emptyState}
-      ForEach(store.session.messages) {message in MessageView(message:message,loadAttachmentData:{store.loadAttachmentData(for:$0)},onUnavailableAttachment:{id in if store.fixtureMode {store.fixtureUnavailableAttachmentIds.insert(id)}}).id(message.id)}
+      ForEach(store.session.messages) {message in MessageView(message:message,loadAttachmentData:{store.loadAttachmentData(for:$0)},onSelectAttachment:{_ = store.openLightbox(attachment:$0)},onUnavailableAttachment:{id in if store.fixtureMode {store.fixtureUnavailableAttachmentIds.insert(id)}}).id(message.id)}
       Color.clear.frame(height:1).id("bottom")
      }.padding(20).background(ScrollProbe(controller:scroll))
     }.onChange(of:store.session.messages) {old,messages in
@@ -506,12 +586,18 @@ struct PanelView:View {
     ForEach(store.draftAttachments) {attachment in
      ZStack(alignment:.topTrailing) {
       if let image=NSImage(data:attachment.data) {
-       Image(nsImage:image)
-        .resizable()
-        .scaledToFill()
-        .frame(width:56,height:56)
-        .clipShape(RoundedRectangle(cornerRadius:8))
-        .overlay(RoundedRectangle(cornerRadius:8).stroke(Color.secondary.opacity(0.25),lineWidth:1))
+       Button {store.openLightbox(draftAttachment:attachment)} label:{
+        Image(nsImage:image)
+         .resizable()
+         .scaledToFill()
+         .frame(width:56,height:56)
+         .clipShape(RoundedRectangle(cornerRadius:8))
+         .overlay(RoundedRectangle(cornerRadius:8).stroke(Color.secondary.opacity(0.25),lineWidth:1))
+       }
+       .buttonStyle(.plain)
+       .help("Preview image")
+       .accessibilityLabel("Preview attached image")
+       .accessibilityIdentifier("speedchat-draft-attachment-\(attachment.id)")
       } else {
        RoundedRectangle(cornerRadius:8)
         .fill(Color.secondary.opacity(0.12))
@@ -828,5 +914,75 @@ private struct AttachImagesButton:NSViewRepresentable {
  func updateNSView(_ button:AttachImagesNSButton,context:Context) {
   button.onAttach=action
   button.isEnabled=enabled
+ }
+}
+
+@MainActor final class LightboxBackdropNSView:NSView {
+ var attachmentId:String=""
+ var onDismiss:(()->Void)?
+ override func mouseDown(with event:NSEvent) {
+  onDismiss?()
+ }
+}
+
+private struct LightboxBackdrop:NSViewRepresentable {
+ let attachmentId:String
+ let onDismiss:()->Void
+ func makeNSView(context:Context)->LightboxBackdropNSView {
+  let view=LightboxBackdropNSView()
+  view.attachmentId=attachmentId
+  view.onDismiss=onDismiss
+  view.setAccessibilityLabel("Dismiss image preview")
+  view.setAccessibilityIdentifier("speedchat-lightbox-backdrop")
+  return view
+ }
+ func updateNSView(_ view:LightboxBackdropNSView,context:Context) {
+  view.attachmentId=attachmentId
+  view.onDismiss=onDismiss
+ }
+}
+
+private struct ImageLightboxOverlay:View {
+ let image:LightboxImage
+ let dismiss:()->Void
+ var body:some View {
+  ZStack {
+   Color.black.opacity(0.78)
+    .ignoresSafeArea()
+    .overlay(LightboxBackdrop(attachmentId:image.id,onDismiss:dismiss))
+   VStack(spacing:12) {
+    HStack {
+     Spacer()
+     Button(action:dismiss) {
+      Image(systemName:"xmark.circle.fill")
+       .font(.system(size:22))
+       .symbolRenderingMode(.palette)
+       .foregroundStyle(Color.white,Color.black.opacity(0.55))
+     }
+     .buttonStyle(.plain)
+     .help("Close preview (Esc)")
+     .accessibilityLabel("Close image preview")
+     .accessibilityIdentifier("speedchat-lightbox-close")
+    }
+    Spacer(minLength:0)
+    if let nsImage=NSImage(data:image.data) {
+     Image(nsImage:nsImage)
+      .resizable()
+      .scaledToFit()
+      .clipShape(RoundedRectangle(cornerRadius:10))
+      .shadow(color:.black.opacity(0.45),radius:24,y:8)
+      .onTapGesture {}
+      .accessibilityLabel("Full-size image preview")
+      .accessibilityIdentifier("speedchat-lightbox-image-\(image.id)")
+    }
+    Spacer(minLength:0)
+    Text("Esc or click outside to close")
+     .font(.caption)
+     .foregroundStyle(Color.white.opacity(0.75))
+   }
+   .padding(24)
+  }
+  .frame(maxWidth:.infinity,maxHeight:.infinity)
+  .accessibilityIdentifier("speedchat-lightbox-overlay")
  }
 }
