@@ -437,10 +437,36 @@ public enum OpenRouterClient {
         return "\(speaker): \(message.text) \(marker)"
     }
 
+    private static func appendSearchGuidance(
+        _ guidance: String,
+        to apiMessages: inout [[String: Any]]
+    ) {
+        if let lastUserIndex = apiMessages.lastIndex(where: { ($0["role"] as? String) == "user" }) {
+            if var parts = apiMessages[lastUserIndex]["content"] as? [[String: Any]] {
+                parts.append(["type": "text", "text": guidance])
+                apiMessages[lastUserIndex]["content"] = parts
+            } else if let text = apiMessages[lastUserIndex]["content"] as? String {
+                apiMessages[lastUserIndex]["content"] = text.isEmpty ? guidance : "\(text)\n\n\(guidance)"
+            } else {
+                apiMessages[lastUserIndex]["content"] = guidance
+            }
+        } else {
+            apiMessages.append(["role": "user", "content": guidance])
+        }
+    }
+
+    private static func isCacheControlRejection(_ error: OpenRouterHTTPError) -> Bool {
+        !error.isVisionUnsupported
+            && (error.status == 400 || error.status == 422)
+            && error.rawBody.range(of: #"cache.?control"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     private static func runSingleStream(
         options: OpenRouterStreamOptions,
         extraBody: [String: Any],
-        emitContentDeltas: Bool
+        emitContentDeltas: Bool,
+        includeCacheControl: Bool = true,
+        searchFocusGuidance: String? = nil
     ) async throws -> SingleStreamResult {
         let fetchFn = options.fetch ?? liveFetch
         var apiMessages: [[String: Any]] = [
@@ -478,6 +504,9 @@ public enum OpenRouterClient {
             }
             apiMessages.append(message)
         }
+        if let guidance = searchFocusGuidance, !guidance.isEmpty {
+            appendSearchGuidance(guidance, to: &apiMessages)
+        }
 
         var body: [String: Any] = [
             "model": options.model,
@@ -485,6 +514,9 @@ public enum OpenRouterClient {
             "stream": true,
             "reasoning": ["effort": "low", "exclude": !replayReasoning],
         ]
+        if includeCacheControl && !messages.isEmpty {
+            body["cache_control"] = ["type": "ephemeral"]
+        }
         for (k, v) in extraBody {
             body[k] = v
         }
@@ -586,13 +618,42 @@ public enum OpenRouterClient {
         return SingleStreamResult(reasoning: reasoning, content: content, toolCalls: orderedCalls, citations: citations)
     }
 
+    private static func runWithCacheControlFallback(
+        options: OpenRouterStreamOptions,
+        extraBody: [String: Any],
+        emitContentDeltas: Bool,
+        includeCacheControl: inout Bool,
+        searchFocusGuidance: String? = nil
+    ) async throws -> SingleStreamResult {
+        do {
+            return try await runSingleStream(
+                options: options,
+                extraBody: extraBody,
+                emitContentDeltas: emitContentDeltas,
+                includeCacheControl: includeCacheControl,
+                searchFocusGuidance: searchFocusGuidance
+            )
+        } catch let error as OpenRouterHTTPError where includeCacheControl && isCacheControlRejection(error) {
+            includeCacheControl = false
+            return try await runSingleStream(
+                options: options,
+                extraBody: extraBody,
+                emitContentDeltas: emitContentDeltas,
+                includeCacheControl: false,
+                searchFocusGuidance: searchFocusGuidance
+            )
+        }
+    }
+
     public static func streamTurn(_ options: OpenRouterStreamOptions) async throws -> String {
+        var includeCacheControl = true
         let firstPass: SingleStreamResult
         do {
-            firstPass = try await runSingleStream(
+            firstPass = try await runWithCacheControlFallback(
                 options: options,
                 extraBody: ["tools": [webSearchTool()], "tool_choice": "auto"],
-                emitContentDeltas: true
+                emitContentDeltas: true,
+                includeCacheControl: &includeCacheControl
             )
         } catch let error as OpenRouterHTTPError {
             let isToolRejection = !error.isVisionUnsupported && (
@@ -600,7 +661,12 @@ public enum OpenRouterClient {
                 || (error.rawBody.range(of: #"tool|function"#, options: [.regularExpression, .caseInsensitive]) != nil && ![401, 402, 429].contains(error.status))
             )
             if isToolRejection {
-                firstPass = try await runSingleStream(options: options, extraBody: [:], emitContentDeltas: true)
+                firstPass = try await runWithCacheControlFallback(
+                    options: options,
+                    extraBody: [:],
+                    emitContentDeltas: true,
+                    includeCacheControl: &includeCacheControl
+                )
             } else {
                 throw error
             }
@@ -620,15 +686,16 @@ public enum OpenRouterClient {
 
         options.onSearching()
 
-        var secondOptions = options
-        if !query.isEmpty {
-            secondOptions.instructions = "\(options.instructions)\n\nThe user's question requires current web information (search focus: \"\(query)\"). Use the provided web search results and cite sources with Markdown links."
-        }
+        let searchFocusGuidance: String? = query.isEmpty
+            ? nil
+            : "The user's question requires current web information (search focus: \"\(query)\"). Use the provided web search results and cite sources with Markdown links."
 
-        let secondPass = try await runSingleStream(
-            options: secondOptions,
+        let secondPass = try await runWithCacheControlFallback(
+            options: options,
             extraBody: ["plugins": [["id": "web", "max_results": 5]]],
-            emitContentDeltas: true
+            emitContentDeltas: true,
+            includeCacheControl: &includeCacheControl,
+            searchFocusGuidance: searchFocusGuidance
         )
         options.onReasoning?(secondPass.reasoning)
         return appendMissingCitations(secondPass.content, citations: secondPass.citations)
