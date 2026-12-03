@@ -682,7 +682,7 @@ struct PanelView:View {
     .padding(.leading,8)
     .padding(.bottom,9)
     ZStack(alignment:.topLeading) {
-     if store.draft.isEmpty {Text(store.session.streaming ? "Press Esc to stop" : (store.session.phase == .unconfigured ? "Add an OpenRouter API key in Settings" : (store.draftAttachments.isEmpty ? "Message SpeedChat" : "Add a caption or press Return to send"))).foregroundStyle(.tertiary).padding(.leading,10).padding(.top,13).allowsHitTesting(false)}
+     if store.draft.isEmpty {Text(store.session.streaming ? "Press Esc to stop" : (store.session.phase == .unconfigured ? "Add an OpenRouter API key in Settings" : (store.draftAttachments.isEmpty ? "Message SpeedChat" : "Add a caption or press Return to send"))).font(.system(size:Composer.fontSize)).foregroundStyle(.tertiary).padding(.leading,Composer.placeholderLeadingInset).padding(.top,Composer.placeholderTopInset).allowsHitTesting(false)}
      Composer(
       text:$store.draft,
       height:$store.composerHeight,

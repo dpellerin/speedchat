@@ -110,6 +110,11 @@ extension NSEvent.ModifierFlags {
  }
 }
 struct Composer:NSViewRepresentable {
+ static let fontSize:CGFloat=15
+ static let textInset=NSSize(width:10,height:15)
+ static let lineFragmentPadding:CGFloat=5
+ static var placeholderLeadingInset:CGFloat {textInset.width+lineFragmentPadding}
+ static var placeholderTopInset:CGFloat {textInset.height}
  @Binding var text:String
  @Binding var height:CGFloat
  var enabled:Bool
@@ -121,9 +126,9 @@ struct Composer:NSViewRepresentable {
  func makeNSView(context:Context) -> NSScrollView {
   let scroll=NSScrollView();scroll.drawsBackground=false;scroll.hasVerticalScroller=true;scroll.autohidesScrollers=true
   let view=ComposerTextView();view.isRichText=false;view.isAutomaticQuoteSubstitutionEnabled=false;view.isAutomaticDashSubstitutionEnabled=false;view.isAutomaticTextReplacementEnabled=false
-  view.font = .systemFont(ofSize:15);view.textColor = .labelColor;view.backgroundColor = .clear;view.drawsBackground=false
-  view.textContainerInset=NSSize(width:10,height:10);view.isVerticallyResizable=true;view.isHorizontallyResizable=false
-  view.autoresizingMask=[.width];view.textContainer?.widthTracksTextView=true;view.textContainer?.containerSize=NSSize(width:400,height:CGFloat.greatestFiniteMagnitude)
+  view.font = .systemFont(ofSize:Self.fontSize);view.textColor = .labelColor;view.backgroundColor = .clear;view.drawsBackground=false
+  view.textContainerInset=Self.textInset;view.isVerticallyResizable=true;view.isHorizontallyResizable=false
+  view.autoresizingMask=[.width];view.textContainer?.widthTracksTextView=true;view.textContainer?.lineFragmentPadding=Self.lineFragmentPadding;view.textContainer?.containerSize=NSSize(width:400,height:CGFloat.greatestFiniteMagnitude)
   view.registerForDraggedTypes(view.registeredDraggedTypes + PasteboardImageExtractor.draggedTypes)
   view.delegate=context.coordinator;scroll.documentView=view;context.coordinator.view=view
   view.setAccessibilityLabel("Message SpeedChat");return scroll
@@ -152,7 +157,7 @@ struct Composer:NSViewRepresentable {
   func measure() {
    guard let view,let layout=view.layoutManager,let container=view.textContainer else {return}
    layout.ensureLayout(for:container)
-   let value=min(160,max(48,layout.usedRect(for:container).height+24))
+   let value=min(160,max(48,layout.usedRect(for:container).height+Composer.textInset.height*2))
    DispatchQueue.main.async {if abs(self.parent.height-value)>1 {self.parent.height=value}}
   }
  }
