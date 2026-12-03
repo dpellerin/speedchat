@@ -54,7 +54,7 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
     store.draft = "First prompt"
     store.send()
     let firstSend = try #require(store.fixtureCommands.last)
-    guard case let .send(_, _, maybeFirstID) = firstSend else {
+    guard case let .send(_, _, _, maybeFirstID) = firstSend else {
         Issue.record("Expected send command")
         return
     }
@@ -111,7 +111,7 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
     store.draft = "Follow up"
     store.send()
     let nextSend = try #require(store.fixtureCommands.last)
-    guard case let .send(_, _, maybeNextID) = nextSend else {
+    guard case let .send(_, _, _, maybeNextID) = nextSend else {
         Issue.record("Expected follow-up send command")
         return
     }

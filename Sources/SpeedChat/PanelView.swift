@@ -150,12 +150,61 @@ struct ProseView:View {
   }.font(.system(size:15)).lineSpacing(3)
  }
 }
+struct MessageAttachmentStrip:View {
+ let attachments:[ImageAttachment]
+ let loadAttachmentData:(ImageAttachment)->Data?
+ var onUnavailable:((String)->Void)?
+ var body:some View {
+  ScrollView(.horizontal,showsIndicators:false) {
+   HStack(spacing:8) {
+    ForEach(attachments) {attachment in
+     if let data=loadAttachmentData(attachment),let image=NSImage(data:data) {
+      Image(nsImage:image)
+       .resizable()
+       .scaledToFill()
+       .frame(width:88,height:88)
+       .clipShape(RoundedRectangle(cornerRadius:10))
+       .overlay(RoundedRectangle(cornerRadius:10).stroke(Color.secondary.opacity(0.22),lineWidth:1))
+       .accessibilityLabel("Attached image")
+       .accessibilityIdentifier("speedchat-message-attachment-\(attachment.id)")
+     } else {
+      VStack(spacing:4) {
+       Image(systemName:"photo")
+        .font(.system(size:18))
+        .foregroundStyle(.secondary)
+       Text("Image unavailable")
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+      }
+      .padding(6)
+      .frame(width:88,height:88)
+      .background {RoundedRectangle(cornerRadius:10).fill(Color.secondary.opacity(0.1))}
+      .overlay(RoundedRectangle(cornerRadius:10).stroke(Color.secondary.opacity(0.25),lineWidth:1))
+      .accessibilityIdentifier("speedchat-message-attachment-unavailable-\(attachment.id)")
+      .onAppear {onUnavailable?(attachment.id)}
+     }
+    }
+   }
+  }
+ }
+}
+
 struct MessageView:View {
  let message:ChatMessage
+ var loadAttachmentData:(ImageAttachment)->Data?={_ in nil}
+ var onUnavailableAttachment:((String)->Void)?
  var body:some View {
   VStack(alignment:.leading,spacing:10) {
    HStack {Text(message.role == "user" ? "You" : "SpeedChat").font(.caption.weight(.semibold)).foregroundStyle(.secondary);Spacer();Button {NativeActions.copy(message.text)} label:{Image(systemName:"doc.on.doc")}.buttonStyle(.plain).help("Copy message").accessibilityLabel("Copy message")}
-   if message.role == "user" {Text(message.text).font(.system(size:15)).textSelection(.enabled)}
+   if message.role == "user" {
+    if !message.attachments.isEmpty {
+     MessageAttachmentStrip(attachments:message.attachments,loadAttachmentData:loadAttachmentData,onUnavailable:onUnavailableAttachment)
+    }
+    if !message.text.isEmpty {
+     Text(message.text).font(.system(size:15)).textSelection(.enabled)
+    }
+   }
    else {ForEach(MarkdownBlocks.parse(message.text)) {part in
     if part.code {
      VStack(alignment:.leading,spacing:9) {
@@ -356,7 +405,7 @@ struct PanelView:View {
     ScrollView {
      LazyVStack(alignment:.leading,spacing:18) {
       if store.session.messages.isEmpty {emptyState}
-      ForEach(store.session.messages) {message in MessageView(message:message).id(message.id)}
+      ForEach(store.session.messages) {message in MessageView(message:message,loadAttachmentData:{store.loadAttachmentData(for:$0)},onUnavailableAttachment:{id in if store.fixtureMode {store.fixtureUnavailableAttachmentIds.insert(id)}}).id(message.id)}
       Color.clear.frame(height:1).id("bottom")
      }.padding(20).background(ScrollProbe(controller:scroll))
     }.onChange(of:store.session.messages) {old,messages in
@@ -451,13 +500,85 @@ struct PanelView:View {
    if store.session.canRetry {Button("Retry",action:store.retry).controlSize(.small)}
   }
  }
- private var composer:some View {
-  HStack(alignment:.bottom,spacing:6) {
-   ZStack(alignment:.topLeading) {
-    if store.draft.isEmpty {Text(store.session.streaming ? "Press Esc to stop" : (store.session.phase == .unconfigured ? "Add an OpenRouter API key in Settings" : "Message SpeedChat")).foregroundStyle(.tertiary).padding(.leading,14).padding(.top,13).allowsHitTesting(false)}
-    Composer(text:$store.draft,height:$store.composerHeight,enabled:true,focusToken:store.focusToken,send:store.send).frame(height:store.composerHeight)
+ private var draftAttachmentStrip:some View {
+  ScrollView(.horizontal,showsIndicators:false) {
+   HStack(spacing:8) {
+    ForEach(store.draftAttachments) {attachment in
+     ZStack(alignment:.topTrailing) {
+      if let image=NSImage(data:attachment.data) {
+       Image(nsImage:image)
+        .resizable()
+        .scaledToFill()
+        .frame(width:56,height:56)
+        .clipShape(RoundedRectangle(cornerRadius:8))
+        .overlay(RoundedRectangle(cornerRadius:8).stroke(Color.secondary.opacity(0.25),lineWidth:1))
+      } else {
+       RoundedRectangle(cornerRadius:8)
+        .fill(Color.secondary.opacity(0.12))
+        .frame(width:56,height:56)
+      }
+      Button {store.removeDraftAttachment(id:attachment.id)} label:{
+       Image(systemName:"xmark.circle.fill")
+        .font(.system(size:15))
+        .symbolRenderingMode(.palette)
+        .foregroundStyle(Color.white,Color.black.opacity(0.75))
+      }
+      .buttonStyle(.plain)
+      .offset(x:4,y:-4)
+      .help("Remove image")
+      .accessibilityLabel("Remove image")
+      .accessibilityIdentifier("speedchat-draft-attachment-remove-\(attachment.id)")
+     }
+     .padding(.top,4)
+     .padding(.trailing,4)
+    }
    }
-   Button {if store.session.streaming {store.interrupt()} else {store.send()}} label:{Image(systemName:store.session.streaming ? "stop.fill" : "arrow.up").font(.system(size:15,weight:.semibold)).frame(width:30,height:30)}.buttonStyle(.borderedProminent).clipShape(Circle()).disabled(!store.session.streaming && (!store.session.canSend || store.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)).help(store.session.streaming ? "Stop response" : "Send message").padding(8)
+   .padding(.horizontal,12)
+   .padding(.top,8)
+   .padding(.bottom,4)
+  }
+ }
+ private var composer:some View {
+  VStack(alignment:.leading,spacing:0) {
+   if !store.draftAttachments.isEmpty {
+    draftAttachmentStrip
+    Divider().opacity(0.4)
+   }
+   if let notice=store.attachmentNotice {
+    HStack(spacing:6) {
+     Image(systemName:"info.circle").font(.caption).foregroundStyle(.secondary)
+     Text(notice)
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .lineLimit(2)
+      .accessibilityIdentifier("speedchat-attachment-notice")
+     Spacer(minLength:0)
+     Button {store.dismissAttachmentNotice()} label:{
+      Image(systemName:"xmark").font(.caption2)
+     }
+     .buttonStyle(.plain)
+     .foregroundStyle(.secondary)
+     .help("Dismiss notice")
+     .accessibilityLabel("Dismiss attachment notice")
+    }
+    .padding(.horizontal,12)
+    .padding(.vertical,6)
+    Divider().opacity(0.4)
+   }
+   HStack(alignment:.bottom,spacing:6) {
+    AttachImagesButton(
+     enabled:store.session.canSend && store.draftAttachments.count < ImageAttachmentLimits.maxAttachmentsPerMessage,
+     action:{store.attachImagesFromFilePicker()}
+    )
+    .frame(width:28,height:28)
+    .padding(.leading,8)
+    .padding(.bottom,9)
+    ZStack(alignment:.topLeading) {
+     if store.draft.isEmpty {Text(store.session.streaming ? "Press Esc to stop" : (store.session.phase == .unconfigured ? "Add an OpenRouter API key in Settings" : (store.draftAttachments.isEmpty ? "Message SpeedChat" : "Add a caption or press Return to send"))).foregroundStyle(.tertiary).padding(.leading,10).padding(.top,13).allowsHitTesting(false)}
+     Composer(text:$store.draft,height:$store.composerHeight,enabled:true,focusToken:store.focusToken,send:store.send).frame(height:store.composerHeight)
+    }
+    Button {if store.session.streaming {store.interrupt()} else {store.send()}} label:{Image(systemName:store.session.streaming ? "stop.fill" : "arrow.up").font(.system(size:15,weight:.semibold)).frame(width:30,height:30)}.buttonStyle(.borderedProminent).clipShape(Circle()).disabled(!store.session.streaming && !store.canSendDraft).help(store.session.streaming ? "Stop response" : "Send message").padding(8)
+   }
   }.background {RoundedRectangle(cornerRadius:16).fill(Color(nsColor:.textBackgroundColor).opacity(0.75))}.overlay(RoundedRectangle(cornerRadius:16).stroke(Color.secondary.opacity(0.2),lineWidth:1))
  }
  private var hints:some View {
@@ -669,5 +790,43 @@ private struct OpenSettingsButton:NSViewRepresentable {
  }
  func updateNSView(_ button:OpenSettingsNSButton,context:Context) {
   button.onOpenSettings=action
+ }
+}
+
+@MainActor final class AttachImagesNSButton:NSButton {
+ var onAttach:(()->Void)?
+ override init(frame frameRect:NSRect) {
+  super.init(frame:frameRect)
+  isBordered=false
+  bezelStyle = .inline
+  wantsLayer=true
+  layer?.cornerRadius=6
+  image=NSImage(systemSymbolName:"paperclip",accessibilityDescription:"Attach images")
+  symbolConfiguration=NSImage.SymbolConfiguration(pointSize:14,weight:.medium)
+  contentTintColor = .secondaryLabelColor
+  imageScaling = .scaleNone
+  toolTip="Attach images"
+  refusesFirstResponder=true
+  target=self
+  action=#selector(pressed)
+  setAccessibilityLabel("Attach images")
+  setAccessibilityIdentifier("speedchat-attach-button")
+ }
+ required init?(coder:NSCoder) {fatalError()}
+ @objc private func pressed() {onAttach?()}
+}
+
+private struct AttachImagesButton:NSViewRepresentable {
+ let enabled:Bool
+ let action:()->Void
+ func makeNSView(context:Context)->AttachImagesNSButton {
+  let button=AttachImagesNSButton()
+  button.onAttach=action
+  button.isEnabled=enabled
+  return button
+ }
+ func updateNSView(_ button:AttachImagesNSButton,context:Context) {
+  button.onAttach=action
+  button.isEnabled=enabled
  }
 }

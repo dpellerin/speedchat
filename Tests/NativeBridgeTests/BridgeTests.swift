@@ -164,7 +164,7 @@ private func visibleDate(_ value:String)->String {
  store.retry()
  let retryExecutionID=try #require(store.session.executionID)
  #expect(retryExecutionID != firstExecutionID)
- #expect(store.fixtureCommands.suffix(2).allSatisfy { if case let .send(text, _, _) = $0 { text == "A router prompt" } else { false } })
+ #expect(store.fixtureCommands.suffix(2).allSatisfy { if case let .send(text, _, _, _) = $0 { text == "A router prompt" } else { false } })
  #expect(store.session.messages.map(\.text) == ["A router prompt","A router prompt"])
 
  // Stale events from the earlier failed execution cannot affect the active retry.

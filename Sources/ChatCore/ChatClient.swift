@@ -436,7 +436,12 @@ public final class ChatClient: @unchecked Sendable {
     }
 
     /// Register a Send before scheduling provider work, so Stop can settle it immediately.
-    public func acceptSend(_ text: String, userMessageId: String, executionID: UUID) throws {
+    public func acceptSend(
+        _ text: String,
+        attachments: [DraftImageAttachment] = [],
+        userMessageId: String,
+        executionID: UUID
+    ) throws {
         try sync {
             try requireOpen()
             try ensureIdleLocked()
@@ -451,7 +456,27 @@ public final class ChatClient: @unchecked Sendable {
                     NSLocalizedDescriptionKey: "Chat is not ready.",
                 ])
             }
-            let user = ChatMessage(id: userMessageId, role: "user", text: text)
+            var savedAttachments = [ImageAttachment]()
+            if !attachments.isEmpty {
+                let cid = conversation.conversationId ?? UUID().uuidString.lowercased()
+                conversation.conversationId = cid
+                savedAttachments.reserveCapacity(attachments.count)
+                for item in attachments {
+                    let saved = try StateStore.saveAttachment(
+                        item,
+                        conversationId: cid,
+                        stateURL: options.stateURL,
+                        env: options.env
+                    )
+                    savedAttachments.append(saved)
+                }
+            }
+            let user = ChatMessage(
+                id: userMessageId,
+                role: "user",
+                text: text,
+                attachments: savedAttachments
+            )
             activeExecution = ActiveExecution(
                 id: executionID,
                 pendingSend: PendingSend(model: model, openRouterKey: key),
@@ -462,9 +487,13 @@ public final class ChatClient: @unchecked Sendable {
         }
     }
 
-    public func send(_ text: String, userMessageId: String = UUID().uuidString.lowercased()) async throws {
+    public func send(
+        _ text: String,
+        attachments: [DraftImageAttachment] = [],
+        userMessageId: String = UUID().uuidString.lowercased()
+    ) async throws {
         let executionID = UUID()
-        try acceptSend(text, userMessageId: userMessageId, executionID: executionID)
+        try acceptSend(text, attachments: attachments, userMessageId: userMessageId, executionID: executionID)
         try await startSend(executionID: executionID)
     }
 
@@ -479,11 +508,13 @@ public final class ChatClient: @unchecked Sendable {
         sync {
             guard activeExecution?.id == executionID else { return }
             let snapshot = conversation.messages
+            let snapshotConversationId = conversation.conversationId
             activeExecution?.openRouter.task = Task { [weak self] in
                 await self?.runOpenRouterTurn(
                     executionID: executionID,
                     model: pending.model,
                     key: pending.openRouterKey,
+                    conversationId: snapshotConversationId,
                     messages: snapshot
                 )
             }
@@ -504,10 +535,26 @@ public final class ChatClient: @unchecked Sendable {
         executionID: UUID,
         model: String,
         key: String,
+        conversationId: String?,
         messages snapshot: [ChatMessage]
     ) async {
         guard sync({ activeExecution?.id == executionID }) else { return }
         do {
+            let stateURL = options.stateURL
+            let env = options.env
+            let attachmentLoader: (@Sendable (ImageAttachment) -> Data?)?
+            if let cid = conversationId {
+                attachmentLoader = { attachment in
+                    StateStore.loadAttachmentData(
+                        conversationId: cid,
+                        attachment: attachment,
+                        stateURL: stateURL,
+                        env: env
+                    )
+                }
+            } else {
+                attachmentLoader = nil
+            }
             var streamOptions = OpenRouterStreamOptions(
                 key: key,
                 model: model,
@@ -550,7 +597,8 @@ public final class ChatClient: @unchecked Sendable {
                         self.activeExecution?.openRouter.reasoning = reasoning.isEmpty ? nil : reasoning
                     }
                 },
-                fetch: options.openRouterFetch
+                fetch: options.openRouterFetch,
+                attachmentDataLoader: attachmentLoader
             )
             streamOptions.dispatch = { [weak self] request, fetch in
                 guard let self else { throw CancellationError() }

@@ -5,12 +5,44 @@ public struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     public var role: String
     public var text: String
     public var reasoning: String?
+    public var attachments: [ImageAttachment]
 
-    public init(id: String, role: String, text: String, reasoning: String? = nil) {
+    private enum CodingKeys: String, CodingKey {
+        case id, role, text, reasoning, attachments
+    }
+
+    public init(
+        id: String,
+        role: String,
+        text: String,
+        reasoning: String? = nil,
+        attachments: [ImageAttachment] = []
+    ) {
         self.id = id
         self.role = role
         self.text = text
         self.reasoning = reasoning
+        self.attachments = attachments
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        role = try container.decode(String.self, forKey: .role)
+        text = try container.decode(String.self, forKey: .text)
+        reasoning = try container.decodeIfPresent(String.self, forKey: .reasoning)
+        attachments = try container.decodeIfPresent([ImageAttachment].self, forKey: .attachments) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(role, forKey: .role)
+        try container.encode(text, forKey: .text)
+        try container.encodeIfPresent(reasoning, forKey: .reasoning)
+        if !attachments.isEmpty {
+            try container.encode(attachments, forKey: .attachments)
+        }
     }
 }
 
@@ -136,9 +168,9 @@ public struct ChatSession: Sendable {
         executionID = nil
     }
 
-    public mutating func beginSend(_ source: String) -> String? {
+    public mutating func beginSend(_ source: String, attachments: [ImageAttachment] = []) -> String? {
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canSend, !text.isEmpty else { return nil }
+        guard canSend, (!text.isEmpty || !attachments.isEmpty) else { return nil }
         let id = UUID().uuidString.lowercased()
         executionID = UUID()
         scrollTargetMessageId = nil
@@ -147,7 +179,7 @@ public struct ChatSession: Sendable {
         lastRequest = text
         failed = false
         failureDetails = nil
-        messages.append(ChatMessage(id: id, role: "user", text: text))
+        messages.append(ChatMessage(id: id, role: "user", text: text, attachments: attachments))
         return text
     }
 

@@ -481,6 +481,81 @@ extension AppDelegate {
      if let data=try? JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys]) {try? data.write(to:URL(fileURLWithPath:path+"/report.json"))}
      exit(failures == 0 ? 0 : 1)
     }
+
+    // Image attachments smoke checks (#37)
+    @MainActor func findAttachButtons(_ view:NSView)->[AttachImagesNSButton] {
+     var found=[AttachImagesNSButton]()
+     if let button=view as? AttachImagesNSButton {found.append(button)}
+     for sub in view.subviews {found += findAttachButtons(sub)}
+     return found
+    }
+    let imgSmokeDir=FileManager.default.temporaryDirectory.appendingPathComponent("speedchat-ui-smoke-img-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at:imgSmokeDir,withIntermediateDirectories:true)
+    defer {try? FileManager.default.removeItem(at:imgSmokeDir)}
+    let smokePNGURL=imgSmokeDir.appendingPathComponent("smoke.png")
+    let smokeBadURL=imgSmokeDir.appendingPathComponent("skip.txt")
+    if let rep=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:64,pixelsHigh:48,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0) {
+     NSGraphicsContext.saveGraphicsState()
+     NSGraphicsContext.current=NSGraphicsContext(bitmapImageRep:rep)
+     NSColor.systemBlue.setFill();NSBezierPath(rect:NSRect(x:0,y:0,width:64,height:48)).fill()
+     NSGraphicsContext.restoreGraphicsState()
+     try? rep.representation(using:.png,properties:[:])?.write(to:smokePNGURL)
+    }
+    try? Data("unsupported".utf8).write(to:smokeBadURL)
+    let savedSmokeStateURL=self.store.stateURL
+    let smokeStateURL=imgSmokeDir.appendingPathComponent("state.json")
+    self.store.stateURL=smokeStateURL
+    let missingAttachment=ImageAttachment(id:"missing-img",mediaType:"image/png",width:64,height:48,byteSize:128)
+    let validSavedAttachment:ImageAttachment
+    if let normalized=try? ImageAttachmentNormalizer.normalize(fileURL:smokePNGURL,id:"saved-img"),
+       let savedMeta=try? StateStore.saveAttachment(normalized,conversationId:"smoke-conv",stateURL:smokeStateURL) {
+     validSavedAttachment=savedMeta
+    } else {
+     validSavedAttachment=ImageAttachment(id:"saved-img",mediaType:"image/png",width:64,height:48,byteSize:128)
+    }
+    self.store.session.receive(BridgeEvent(
+     type:"ready",
+     conversationId:"smoke-conv",
+     messages:[
+      ChatMessage(id:"u-img-1",role:"user",text:"Here is a screenshot.",attachments:[validSavedAttachment]),
+      ChatMessage(id:"u-img-missing",role:"user",text:"",attachments:[missingAttachment])
+     ],
+     models:ready.models,
+     model:ready.model
+    ))
+    self.store.draft=""
+    self.store.draftAttachments=[]
+    self.show()
+    try? await Task.sleep(for:.milliseconds(200))
+    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+    let attachButtons=self.panel.contentView.map(findAttachButtons) ?? []
+    let attachBtn=attachButtons.first
+    let attachButtonReady=attachBtn != nil && attachBtn?.isEnabled == true
+    self.store.pickImageFiles={[smokePNGURL,smokeBadURL]}
+    attachBtn?.performClick(nil)
+    try? await Task.sleep(for:.milliseconds(150))
+    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+    let stagedAndNoticed=self.store.draftAttachments.count == 1 && (self.store.attachmentNotice?.contains("unsupported") == true) && self.store.canSendDraft
+    if let content=self.panel.contentView,let bitmap=content.bitmapImageRepForCachingDisplay(in:content.bounds) {
+     content.cacheDisplay(in:content.bounds,to:bitmap)
+     try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/attachments-panel.png"))
+    }
+    let hasUnavailableLabel=self.store.fixtureUnavailableAttachmentIds.contains(missingAttachment.id) || (self.panel.map {accessibleElements($0)} ?? []).contains {el in
+     [el.accessibilityLabel(),el.accessibilityTitle(),el.accessibilityValue() as? String].compactMap{$0}.contains("Image unavailable")
+    }
+    let beforeSendCount=self.store.fixtureCommands.count
+    self.store.send()
+    let sentImageOnly:Bool={
+     guard self.store.fixtureCommands.count == beforeSendCount+1,
+           case let .send(text,attachments,_,_)=self.store.fixtureCommands.last else {return false}
+     return text.isEmpty && attachments.count == 1 && self.store.draftAttachments.isEmpty
+    }()
+    self.store.pickImageFiles=nil
+    self.store.stateURL=savedSmokeStateURL
+    check("Composer attach button stages normalized images via injectable hook, shows skip notice, and sends image-only message",
+          attachButtonReady && stagedAndNoticed && sentImageOnly)
+    check("Transcript renders missing image attachment as Image unavailable placeholder",hasUnavailableLabel)
+
     let linkFixtures=[
      ("single-line","Read the [example source](https://example.com) here."),
      ("wrapped","A **bold** introduction with *emphasis* and `inline code` before a link. "+String(repeating:"More prose before the source. ",count:6)+"[A long example source label that wraps across multiple lines and keeps every visible word clickable](https://example.com)"),
