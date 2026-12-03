@@ -71,6 +71,7 @@ public struct BridgeEvent: Codable, Sendable {
     public var name: String?
     public var durationMs: Double?
     public var busy: Bool?
+    public var retryable: Bool?
     public var stateSaveError: String?
     public var executionID: UUID?
     public var history: [HistoryEntry]?
@@ -93,6 +94,7 @@ public struct BridgeEvent: Codable, Sendable {
         name: String? = nil,
         durationMs: Double? = nil,
         busy: Bool? = nil,
+        retryable: Bool? = nil,
         stateSaveError: String? = nil,
         executionID: UUID? = nil,
         history: [HistoryEntry]? = nil,
@@ -114,6 +116,7 @@ public struct BridgeEvent: Codable, Sendable {
         self.name = name
         self.durationMs = durationMs
         self.busy = busy
+        self.retryable = retryable
         self.stateSaveError = stateSaveError
         self.executionID = executionID
         self.history = history
@@ -330,7 +333,14 @@ public struct ChatSession: Sendable {
             guard phase != .unconfigured else { return }
             if let id = event.conversationId { conversationId = id }
             if phase == .sending {
-                failedUserMessageId = activeUserMessageId
+                if event.retryable == false {
+                    if let activeId = activeUserMessageId {
+                        messages.removeAll { $0.id == activeId && $0.role == "user" }
+                    }
+                    failedUserMessageId = nil
+                } else {
+                    failedUserMessageId = activeUserMessageId
+                }
             }
             failed = true
             notice = event.message ?? "Something went wrong."

@@ -238,37 +238,28 @@ public enum ImageAttachmentNormalizer {
         )
     }
 
+    public static func isSupportedImageData(_ data: Data) -> Bool {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let typeIdentifier = CGImageSourceGetType(source) as String?,
+              let utType = UTType(typeIdentifier) else {
+            return false
+        }
+        return isSupportedContentType(utType)
+    }
+
     public static func normalizeBatch(
         fileURLs: [URL],
         existingCount: Int = 0,
         maxAttachments: Int = ImageAttachmentLimits.maxAttachmentsPerMessage
     ) -> ImageAttachmentBatchResult {
-        var result = ImageAttachmentBatchResult()
-        var remaining = max(0, maxAttachments - existingCount)
-
-        for url in fileURLs {
-            if remaining <= 0 {
-                result.skippedOverLimit += 1
-                continue
-            }
-            do {
-                let normalized = try normalize(fileURL: url)
-                result.accepted.append(normalized)
-                remaining -= 1
-            } catch let error as ImageAttachmentNormalizationError {
-                switch error {
-                case .unsupportedType:
-                    result.skippedUnsupported += 1
-                case .unreadableOrCorrupt:
-                    result.skippedCorrupt += 1
-                case .exceedsByteSizeLimit:
-                    result.skippedOversized += 1
-                }
-            } catch {
-                result.skippedCorrupt += 1
-            }
-        }
-        return result
+        normalizeBatch(
+            items: fileURLs,
+            existingCount: existingCount,
+            maxAttachments: maxAttachments,
+            isSupported: isSupportedFileURL,
+            normalizeItem: { try normalize(fileURL: $0) }
+        )
     }
 
     public static func normalizeBatch(
@@ -276,16 +267,36 @@ public enum ImageAttachmentNormalizer {
         existingCount: Int = 0,
         maxAttachments: Int = ImageAttachmentLimits.maxAttachmentsPerMessage
     ) -> ImageAttachmentBatchResult {
+        normalizeBatch(
+            items: dataItems,
+            existingCount: existingCount,
+            maxAttachments: maxAttachments,
+            isSupported: isSupportedImageData,
+            normalizeItem: { try normalize(data: $0) }
+        )
+    }
+
+    private static func normalizeBatch<Item>(
+        items: [Item],
+        existingCount: Int,
+        maxAttachments: Int,
+        isSupported: (Item) -> Bool,
+        normalizeItem: (Item) throws -> DraftImageAttachment
+    ) -> ImageAttachmentBatchResult {
         var result = ImageAttachmentBatchResult()
         var remaining = max(0, maxAttachments - existingCount)
 
-        for data in dataItems {
+        for item in items {
             if remaining <= 0 {
-                result.skippedOverLimit += 1
+                if !isSupported(item) {
+                    result.skippedUnsupported += 1
+                } else {
+                    result.skippedOverLimit += 1
+                }
                 continue
             }
             do {
-                let normalized = try normalize(data: data)
+                let normalized = try normalizeItem(item)
                 result.accepted.append(normalized)
                 remaining -= 1
             } catch let error as ImageAttachmentNormalizationError {

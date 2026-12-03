@@ -15,7 +15,7 @@ extension NSEvent.ModifierFlags {
  var onDropTargetChanged:((Bool)->Void)?
  var pasteboardItemsProvider:()->[NSPasteboardItem]={NSPasteboard.general.pasteboardItems ?? []}
  var fallbackPaste:((Any?)->Void)?
- private var interceptingDrop=false
+ private var dropController=ImageDropTargetController()
 
  override func keyDown(with event:NSEvent) {
   switch KeyboardPolicy.action(code:event.keyCode,modifiers:event.modifierFlags.chatModifiers) {
@@ -48,34 +48,20 @@ extension NSEvent.ModifierFlags {
  }
 
  func handleDropEntered(items:[NSPasteboardItem]) -> NSDragOperation? {
-  guard isEditable, PasteboardImageExtractor.canAcceptDrop(items:items) else {
-   if interceptingDrop {
-    interceptingDrop=false
-    onDropTargetChanged?(false)
-   }
-   return nil
-  }
-  interceptingDrop=true
-  onDropTargetChanged?(true)
-  return .copy
+  dropController.entered(items:items,canAccept:isEditable,onDropTargetChanged:onDropTargetChanged) ? .copy : nil
  }
 
  func handleDropExited() {
-  if interceptingDrop {
-   interceptingDrop=false
-   onDropTargetChanged?(false)
-  }
+  dropController.exited(onDropTargetChanged:onDropTargetChanged)
  }
 
  func handlePerformDrop(items:[NSPasteboardItem]) -> Bool {
-  let wasIntercepting=interceptingDrop
-  interceptingDrop=false
-  onDropTargetChanged?(false)
-  guard isEditable, let payload=PasteboardImageExtractor.extractForDrop(items:items) else {
-   return wasIntercepting ? false : false
-  }
-  onAttachImages?(payload)
-  return true
+  dropController.perform(
+   items:items,
+   canAccept:isEditable,
+   onDropTargetChanged:onDropTargetChanged,
+   onAttachImages:onAttachImages
+  )
  }
 
  override func draggingEntered(_ sender:any NSDraggingInfo) -> NSDragOperation {
@@ -93,7 +79,7 @@ extension NSEvent.ModifierFlags {
  }
 
  override func draggingExited(_ sender:(any NSDraggingInfo)?) {
-  if interceptingDrop {
+  if dropController.isActive {
    handleDropExited()
    return
   }
@@ -116,7 +102,7 @@ extension NSEvent.ModifierFlags {
  }
 
  override func concludeDragOperation(_ sender:(any NSDraggingInfo)?) {
-  if interceptingDrop {
+  if dropController.isActive {
    handleDropExited()
    return
   }

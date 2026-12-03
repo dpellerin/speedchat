@@ -153,14 +153,25 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
     private func emitError(
         _ error: Error,
         client chatClient: ChatClient,
-        executionID: UUID? = nil
+        executionID: UUID? = nil,
+        retryable: Bool? = nil
     ) {
         onEvent?(BridgeEvent(
             type: "error",
             message: StateStore.friendlyError(error),
             busy: chatClient.busy,
+            retryable: retryable,
             executionID: executionID
         ))
+    }
+
+    private func launchAcceptedTurn(executionID: UUID, client chatClient: ChatClient) {
+        activeExecutionID = executionID
+        turnStartedAt = Date()
+        firstTokenSeen = false
+        launchTurn {
+            try? await chatClient.startSend(executionID: executionID)
+        }
     }
 
     private func emitMetric(_ name: String, executionID: UUID? = nil) {
@@ -193,15 +204,10 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                     let userMessageId = itemId ?? UUID().uuidString.lowercased()
                     try chatClient.acceptSend(text, attachments: attachments, userMessageId: userMessageId, executionID: executionID)
                 } catch {
-                    emitError(error, client: chatClient, executionID: requestedExecutionID)
+                    emitError(error, client: chatClient, executionID: requestedExecutionID, retryable: false)
                     return
                 }
-                activeExecutionID = executionID
-                turnStartedAt = Date()
-                firstTokenSeen = false
-                launchTurn {
-                    try? await chatClient.startSend(executionID: executionID)
-                }
+                launchAcceptedTurn(executionID: executionID, client: chatClient)
             case let .retry(itemId, requestedExecutionID):
                 let executionID = requestedExecutionID ?? UUID()
                 do {
@@ -210,12 +216,7 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                     emitError(error, client: chatClient, executionID: requestedExecutionID)
                     return
                 }
-                activeExecutionID = executionID
-                turnStartedAt = Date()
-                firstTokenSeen = false
-                launchTurn {
-                    try? await chatClient.startSend(executionID: executionID)
-                }
+                launchAcceptedTurn(executionID: executionID, client: chatClient)
             case .newChat:
                 Task { [weak self] in
                     do {

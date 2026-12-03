@@ -182,6 +182,43 @@ private func makeAnimatedGIF(width: Int = 32, height: Int = 24) throws -> Data {
     #expect(notice.contains("max 5"))
 }
 
+@Test func imageNormalizerBatchClassifiesUnsupportedItemsBeforeOverLimitWhenAtCap() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("speedchat-img-cap-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let validImage = try encodeSyntheticImage(try makeSyntheticCGImage(width: 32, height: 32), type: .png)
+    var validURLs = [URL]()
+    for i in 0..<5 {
+        let u = dir.appendingPathComponent("img-\(i).png")
+        try validImage.write(to: u)
+        validURLs.append(u)
+    }
+    let pdfURL = dir.appendingPathComponent("doc.pdf")
+    try Data("%PDF-1.4".utf8).write(to: pdfURL)
+
+    // 5 valid images followed by a PDF in one batch -> PDF is unsupported, not over-limit
+    let trailingPDF = ImageAttachmentNormalizer.normalizeBatch(fileURLs: validURLs + [pdfURL], existingCount: 0)
+    #expect(trailingPDF.accepted.count == 5)
+    #expect(trailingPDF.skippedUnsupported == 1)
+    #expect(trailingPDF.skippedOverLimit == 0)
+
+    // Already at 5 staged images: dropping a PDF + a valid image classifies each accurately
+    let atCapFiles = ImageAttachmentNormalizer.normalizeBatch(fileURLs: [pdfURL, validURLs[0]], existingCount: 5)
+    #expect(atCapFiles.accepted.isEmpty)
+    #expect(atCapFiles.skippedUnsupported == 1)
+    #expect(atCapFiles.skippedOverLimit == 1)
+
+    // Already at 5 staged images for dataItems: non-image data is unsupported, valid PNG is over-limit
+    let atCapData = ImageAttachmentNormalizer.normalizeBatch(
+        dataItems: [Data("%PDF-1.4".utf8), validImage],
+        existingCount: 5
+    )
+    #expect(atCapData.accepted.isEmpty)
+    #expect(atCapData.skippedUnsupported == 1)
+    #expect(atCapData.skippedOverLimit == 1)
+}
+
 @Test func chatMessageDecodesLegacyJsonWithoutAttachmentsAndPersistsPrivately() throws {
     let legacyJSON = Data(#"{"id":"u1","role":"user","text":"Hello legacy"}"#.utf8)
     let decodedLegacy = try JSONDecoder().decode(ChatMessage.self, from: legacyJSON)

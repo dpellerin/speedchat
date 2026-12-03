@@ -134,11 +134,51 @@ enum PasteboardImageExtractor {
     }
 }
 
+@MainActor struct ImageDropTargetController {
+    private(set) var isActive = false
+
+    mutating func entered(
+        items: [NSPasteboardItem],
+        canAccept: Bool,
+        onDropTargetChanged: ((Bool) -> Void)?
+    ) -> Bool {
+        guard canAccept, PasteboardImageExtractor.canAcceptDrop(items: items) else {
+            exited(onDropTargetChanged: onDropTargetChanged)
+            return false
+        }
+        isActive = true
+        onDropTargetChanged?(true)
+        return true
+    }
+
+    mutating func exited(onDropTargetChanged: ((Bool) -> Void)?) {
+        guard isActive else { return }
+        isActive = false
+        onDropTargetChanged?(false)
+    }
+
+    mutating func perform(
+        items: [NSPasteboardItem],
+        canAccept: Bool,
+        onDropTargetChanged: ((Bool) -> Void)?,
+        onAttachImages: ((PasteboardImagePayload) -> Void)?
+    ) -> Bool {
+        isActive = false
+        onDropTargetChanged?(false)
+        guard canAccept,
+              let payload = PasteboardImageExtractor.extractForDrop(items: items) else {
+            return false
+        }
+        onAttachImages?(payload)
+        return true
+    }
+}
+
 @MainActor final class PanelDropHostingView<Content: View>: NSHostingView<Content> {
     var canAcceptDrop: () -> Bool = { true }
     var onDropTargetChanged: ((Bool) -> Void)?
     var onAttachImages: ((PasteboardImagePayload) -> Void)?
-    private var dropActive = false
+    private var dropController = ImageDropTargetController()
 
     required init(rootView: Content) {
         super.init(rootView: rootView)
@@ -151,34 +191,20 @@ enum PasteboardImageExtractor {
     }
 
     func handleDropEntered(items: [NSPasteboardItem]) -> NSDragOperation {
-        guard canAcceptDrop(), PasteboardImageExtractor.canAcceptDrop(items: items) else {
-            if dropActive {
-                dropActive = false
-                onDropTargetChanged?(false)
-            }
-            return []
-        }
-        dropActive = true
-        onDropTargetChanged?(true)
-        return .copy
+        dropController.entered(items: items, canAccept: canAcceptDrop(), onDropTargetChanged: onDropTargetChanged) ? .copy : []
     }
 
     func handleDropExited() {
-        if dropActive {
-            dropActive = false
-            onDropTargetChanged?(false)
-        }
+        dropController.exited(onDropTargetChanged: onDropTargetChanged)
     }
 
     func handlePerformDrop(items: [NSPasteboardItem]) -> Bool {
-        dropActive = false
-        onDropTargetChanged?(false)
-        guard canAcceptDrop(),
-              let payload = PasteboardImageExtractor.extractForDrop(items: items) else {
-            return false
-        }
-        onAttachImages?(payload)
-        return true
+        dropController.perform(
+            items: items,
+            canAccept: canAcceptDrop(),
+            onDropTargetChanged: onDropTargetChanged,
+            onAttachImages: onAttachImages
+        )
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {

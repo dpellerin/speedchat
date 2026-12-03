@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Store image attachments as separate private files and bound multi-turn replay
