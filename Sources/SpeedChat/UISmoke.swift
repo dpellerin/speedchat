@@ -7,7 +7,7 @@ extension AppDelegate {
   var checks=[[String:Any]]()
   func check(_ name:String,_ condition:Bool) {checks.append(["name":name,"passed":condition])}
   let fixture="""
-  {"type":"ready","model":"gpt-6-luna","models":[{"model":"gpt-6-luna","displayName":"GPT-6 Luna"},{"model":"gpt-6-sol","displayName":"GPT-6 Sol"}],"messages":[{"id":"u","role":"user","text":"Show me a short example with a source and readable math."},{"id":"a","role":"assistant","text":"A **native** conversation, with *selectable prose*.\\n\\n- One useful point\\n- A second point\\n\\n[Example source](https://example.com)\\n\\n```swift\\nlet greeting = \\\"Hello, Mac\\\"\\nprint(greeting)\\n```\\n\\n```math\\nx² + y² = r²\\n```"}]}
+  {"type":"ready","model":"deepseek/deepseek-v4.1-flash","models":[{"model":"deepseek/deepseek-v4.1-flash","displayName":"DeepSeek V4.1 Flash"},{"model":"qwen/qwen3.8-flash","displayName":"Qwen 3.8 Flash"}],"messages":[{"id":"u","role":"user","text":"Show me a short example with a source and readable math."},{"id":"a","role":"assistant","text":"A **native** conversation, with *selectable prose*.\\n\\n- One useful point\\n- A second point\\n\\n[Example source](https://example.com)\\n\\n```swift\\nlet greeting = \\\"Hello, Mac\\\"\\nprint(greeting)\\n```\\n\\n```math\\nx² + y² = r²\\n```"}]}
   """
   do {
    func composerIn(_ view:NSView)->ComposerTextView? {
@@ -27,9 +27,38 @@ extension AppDelegate {
     for sub in view.subviews {found += findDeleteButtons(sub)}
     return found
    }
+   func findOpenSettingsButtons(_ view:NSView)->[OpenSettingsNSButton] {
+    var found=[OpenSettingsNSButton]()
+    if let button=view as? OpenSettingsNSButton {found.append(button)}
+    for sub in view.subviews {found += findOpenSettingsButtons(sub)}
+    return found
+   }
+   let outputPath=CommandLine.arguments.firstIndex(of:"--smoke-output").flatMap {i in i+1<CommandLine.arguments.count ? CommandLine.arguments[i+1] : nil} ?? "/tmp/speedchat-ui-smoke"
+   try? FileManager.default.createDirectory(atPath:outputPath,withIntermediateDirectories:true)
    let coldComposer=panel.contentView.flatMap(composerIn)
    check("Opening focuses editable composer before backend ready",coldComposer != nil && panel.firstResponder === coldComposer && coldComposer?.isEditable == true)
-   let ready=try JSONDecoder().decode(BridgeEvent.self,from:Data(fixture.utf8));store.session.receive(ready)
+   panel.contentView?.layoutSubtreeIfNeeded();panel.displayIfNeeded()
+   if let view=panel.contentView,let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {view.cacheDisplay(in:view.bounds,to:bitmap);try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:outputPath+"/unconfigured-panel.png"))}
+   let unconfiguredButtons=panel.contentView.map(findOpenSettingsButtons) ?? []
+   let openSettingsBtn=unconfiguredButtons.first
+   let unconfiguredSetupVisible=store.session.phase == .unconfigured && !store.session.canSend && store.session.canOpenHistory && openSettingsBtn != nil && openSettingsBtn?.visibleRect.isEmpty == false
+   openSettingsBtn?.performClick(nil)
+   let openSettingsButtonWorked=settingsWindow?.isVisible == true && settingsWindow?.isKeyWindow == true
+   settingsWindow?.orderOut(nil)
+   show()
+   let ready=try JSONDecoder().decode(BridgeEvent.self,from:Data(fixture.utf8))
+   store.session.receive(BridgeEvent(type:"modelsUpdated",models:ready.models,model:ready.model))
+   try await Task.sleep(for:.milliseconds(200))
+   panel.contentView?.layoutSubtreeIfNeeded();panel.displayIfNeeded()
+   let transitionedToReady=store.session.phase == .ready && store.session.canSend && (panel.contentView.map(findOpenSettingsButtons) ?? []).isEmpty
+   check("Unconfigured empty Panel shows inline setup prompt with working Open Settings button and transitions directly to Ready",unconfiguredSetupVisible && openSettingsButtonWorked && transitionedToReady)
+   let headerModel=PanelView.headerModelLabel(for:store.session)
+   check("Header shows flat OpenRouter model picker and selected model with no rerouted suffix",
+         store.session.models.count == 2 &&
+         store.session.models.allSatisfy {$0.model.contains("/")} &&
+         headerModel == "DeepSeek V4.1 Flash" &&
+         !headerModel.contains("routed"))
+   store.session.receive(ready)
    // SwiftUI mounts the new transcript on a later main-actor turn. Inspecting
    // synchronously can see the previous empty tree on a cold CI launch.
    try await Task.sleep(for:.milliseconds(400))
@@ -143,8 +172,7 @@ extension AppDelegate {
     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
     checks.append(["name":"Layout changes preserve transcript following","passed":self.store.followBottom])
     check("Link hover matches visible link glyphs after multiple paragraphs",renderedLinkHoverMatches())
-    let path=CommandLine.arguments.firstIndex(of:"--smoke-output").flatMap {i in i+1<CommandLine.arguments.count ? CommandLine.arguments[i+1] : nil} ?? "/tmp/speedchat-ui-smoke"
-    try? FileManager.default.createDirectory(atPath:path,withIntermediateDirectories:true)
+    let path=outputPath
     if let view=self.panel.contentView,let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {view.cacheDisplay(in:view.bounds,to:bitmap);try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/panel.png"))}
     if let settingsView=self.settingsWindow?.contentView,let bitmap=settingsView.bitmapImageRepForCachingDisplay(in:settingsView.bounds) {settingsView.cacheDisplay(in:settingsView.bounds,to:bitmap);try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/settings.png"))}
     // Start at the narrow panel width used by the reported blank transcript.
@@ -153,12 +181,12 @@ extension AppDelegate {
      let longHistory=(0..<8).map { index in
       ChatMessage(id:"old-\(reset)-\(index)",role:index.isMultiple(of:2) ? "user" : "assistant",text:String(repeating:"Earlier conversation text. ",count:15))
      }
-     self.store.session.receive(BridgeEvent(type:"ready",messages:longHistory,model:"gpt-6.1-sol"))
+     self.store.session.receive(BridgeEvent(type:"ready",messages:longHistory,models:ready.models,model:"qwen/qwen3.8-flash"))
      try? await Task.sleep(for:.milliseconds(150))
      self.scroll.page(100)
      try? await Task.sleep(for:.milliseconds(100))
      self.store.newChat()
-     self.store.session.receive(BridgeEvent(type:"ready",messages:[],model:"gpt-6.1-sol"))
+     self.store.session.receive(BridgeEvent(type:"ready",messages:[],models:ready.models,model:"qwen/qwen3.8-flash"))
      try? await Task.sleep(for:.milliseconds(100))
      if reset.isMultiple(of:2) {self.hide()}
      self.store.draft="Hello in the new chat"
@@ -301,7 +329,7 @@ extension AppDelegate {
      conversationId:historyB.id,
      messages:offlineResumedMessages,
      models:ready.models,
-     model:"gpt-6-sol",
+     model:"qwen/qwen3.8-flash",
      scrollToMessageId:"lisbon-1"
     ))
     try? await Task.sleep(for:.milliseconds(250))
@@ -370,7 +398,7 @@ extension AppDelegate {
      conversationId:nil,
      messages:[],
      models:ready.models,
-     model:"gpt-6-sol",
+     model:"qwen/qwen3.8-flash",
      notice:"New chat",
      clearedActiveConversation:true
     ))
@@ -399,13 +427,14 @@ extension AppDelegate {
     // Settings History retention & Clear All History wiring in fixture mode (restoring UserDefaults afterward).
     let savedRetentionRaw=self.preferences.defaults.object(forKey:"historyRetention")
     let savedRetentionPolicy=self.preferences.historyRetention
-    let fifteenDaysAgo=HistoryEntry(id:"conv-15d",title:"Fifteen days ago",updatedAt:iso.string(from:smokeNow.addingTimeInterval(-15*86_400)),preview:"Older reply.",model:"gpt-6-luna",messageCount:2)
+    let fifteenDaysAgo=HistoryEntry(id:"conv-15d",title:"Fifteen days ago",updatedAt:iso.string(from:smokeNow.addingTimeInterval(-15*86_400)),preview:"Older reply.",model:"deepseek/deepseek-v4.1-flash",messageCount:2)
     self.store.receive(BridgeEvent(type:"history",history:[historyA,fifteenDaysAgo]))
     self.preferences.historyRetention = .days30
     self.preferences.refreshHistoryCount()
     let countRefreshed=self.preferences.savedHistoryCount == 2
     self.preferences.requestHistoryRetention(.days7)
     let promptedShrink=self.preferences.pendingHistoryConfirmation == .shortenRetention(target:.days7,previous:.days30,affectedCount:1)
+    let shrinkMessageClean=self.preferences.pendingHistoryConfirmation?.message.localizedCaseInsensitiveContains("Codex") == false
     self.preferences.cancelHistoryConfirmation()
     let cancelledReverted=self.preferences.pendingHistoryConfirmation == nil && self.preferences.historyRetention == .days30
     self.preferences.requestHistoryRetention(.days7)
@@ -413,6 +442,9 @@ extension AppDelegate {
     let confirmedPrune=self.store.fixtureCommands.last == ["type":"applyRetention","retention":"7d"]
     self.preferences.requestClearAllHistory()
     let promptedClearAll=self.preferences.pendingHistoryConfirmation == .clearAll(affectedCount:2)
+    let clearAllMessageClean=self.preferences.pendingHistoryConfirmation?.message.localizedCaseInsensitiveContains("Codex") == false
+    let singleDeleteMessageClean = !PanelView.deleteConversationMessage(for:historyB.title).localizedCaseInsensitiveContains("Codex")
+    let settingsStatusClean = !self.preferences.openRouterStatus.localizedCaseInsensitiveContains("OpenAI")
     self.preferences.confirmHistoryConfirmation()
     let confirmedClearAll=self.store.fixtureCommands.last == ["type":"clearHistory"]
     self.preferences.historyRetention=savedRetentionPolicy
@@ -420,6 +452,8 @@ extension AppDelegate {
     else {self.preferences.defaults.removeObject(forKey:"historyRetention")}
     check("Settings History retention confirms shrink, reverts on cancel, and dispatches prune and Clear All",
           countRefreshed && promptedShrink && cancelledReverted && confirmedPrune && promptedClearAll && confirmedClearAll)
+    check("History confirmation dialogs and Settings status omit Codex and OpenAI copy",
+          shrinkMessageClean && clearAllMessageClean && singleDeleteMessageClean && settingsStatusClean)
 
     if CommandLine.arguments.contains("--new-chat-smoke") {
      let failures=checks.filter{($0["passed"] as? Bool) != true}.count

@@ -19,10 +19,10 @@ enum HistoryConfirmation:Equatable {
   switch self {
   case .shortenRetention(let target,_,let count):
    let noun=count == 1 ? "saved conversation" : "saved conversations"
-   return "Shortening History retention to \(target.displayName) will permanently delete \(count) \(noun) from SpeedChat. External Codex threads will not be touched."
+   return "Shortening History retention to \(target.displayName) will permanently delete \(count) \(noun) from SpeedChat."
   case .clearAll(let count):
    let noun=count == 1 ? "saved conversation" : "saved conversations"
-   return "This will permanently delete all \(count) \(noun) from SpeedChat. External Codex threads will not be touched."
+   return "This will permanently delete all \(count) \(noun) from SpeedChat."
   }
  }
 
@@ -142,7 +142,7 @@ enum HistoryConfirmation:Equatable {
  private func updateOpenRouterStatus(saved:Bool) {
   let trimmed=openRouterKey.trimmingCharacters(in:.whitespacesAndNewlines)
   if trimmed.isEmpty {
-   openRouterStatus=saved ? "Saved · Add an API key to enable OpenRouter models in the header picker." : "Enter an OpenRouter API key to use open-weight models alongside OpenAI."
+   openRouterStatus=saved ? "Saved · Add an API key to enable OpenRouter models in the header picker." : "Enter an OpenRouter API key to enable OpenRouter models in SpeedChat."
   } else {
    openRouterStatus=(saved ? "Saved · " : "")+"\(openRouterModels.count) OpenRouter model\(openRouterModels.count == 1 ? "" : "s") enabled in the header picker."
   }
@@ -297,7 +297,7 @@ struct SettingsView:View {
     Text(preferences.openRouterStatus).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
     Divider()
     HStack {
-     Text("Open-source models").font(.subheadline.weight(.medium))
+     Text("OpenRouter models").font(.subheadline.weight(.medium))
      Spacer()
      Button("Reset Defaults") {preferences.resetOpenRouterModels()}.controlSize(.small)
     }

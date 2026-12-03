@@ -213,8 +213,11 @@ struct PanelView:View {
      store.cancelDeleteHistoryConversation()
     }
    } message: {entry in
-    Text("“\(entry.title)” will be permanently deleted from SpeedChat. External Codex threads will not be touched.")
+    Text(Self.deleteConversationMessage(for:entry.title))
    }
+ }
+ static func deleteConversationMessage(for title:String)->String {
+  "“\(title)” will be permanently deleted from SpeedChat."
  }
  private var header:some View {
   HStack(spacing:12) {
@@ -394,7 +397,28 @@ struct PanelView:View {
   }.id(store.session.transcriptID)
  }
  private var emptyState:some View {
-  VStack(spacing:14) {Image(systemName:"sparkles").font(.system(size:32)).foregroundStyle(Color.accentColor);Text("What’s on your mind?").font(.title2.weight(.medium));Text("A quiet space to ask, explore, and think.\nYour conversation resumes when you return.").foregroundStyle(.secondary).multilineTextAlignment(.center)}.frame(maxWidth:.infinity).padding(.top,80).padding(.bottom,40)
+  Group {
+   if store.session.phase == .unconfigured {
+    VStack(spacing:14) {
+     Image(systemName:"key.fill").font(.system(size:30)).foregroundStyle(Color.accentColor)
+     Text("Add an OpenRouter API key").font(.title2.weight(.medium))
+     Text("Open Settings to add your OpenRouter API key and start chatting.\nSaved conversations remain available in History.")
+      .foregroundStyle(.secondary)
+      .multilineTextAlignment(.center)
+     OpenSettingsButton(action:settings)
+      .fixedSize()
+      .padding(.top,4)
+    }
+   } else {
+    VStack(spacing:14) {
+     Image(systemName:"sparkles").font(.system(size:32)).foregroundStyle(Color.accentColor)
+     Text("What’s on your mind?").font(.title2.weight(.medium))
+     Text("A quiet space to ask, explore, and think.\nYour conversation resumes when you return.")
+      .foregroundStyle(.secondary)
+      .multilineTextAlignment(.center)
+    }
+   }
+  }.frame(maxWidth:.infinity).padding(.top,80).padding(.bottom,40)
  }
  private var footer:some View {VStack(alignment:.leading,spacing:10) {status;composer;hints}.padding(18)}
  private var status:some View {
@@ -430,7 +454,7 @@ struct PanelView:View {
  private var composer:some View {
   HStack(alignment:.bottom,spacing:6) {
    ZStack(alignment:.topLeading) {
-    if store.draft.isEmpty {Text(store.session.streaming ? "Press Esc to stop" : "Message SpeedChat").foregroundStyle(.tertiary).padding(.leading,14).padding(.top,13).allowsHitTesting(false)}
+    if store.draft.isEmpty {Text(store.session.streaming ? "Press Esc to stop" : (store.session.phase == .unconfigured ? "Add an OpenRouter API key in Settings" : "Message SpeedChat")).foregroundStyle(.tertiary).padding(.leading,14).padding(.top,13).allowsHitTesting(false)}
     Composer(text:$store.draft,height:$store.composerHeight,enabled:true,focusToken:store.focusToken,send:store.send).frame(height:store.composerHeight)
    }
    Button {if store.session.streaming {store.interrupt()} else {store.send()}} label:{Image(systemName:store.session.streaming ? "stop.fill" : "arrow.up").font(.system(size:15,weight:.semibold)).frame(width:30,height:30)}.buttonStyle(.borderedProminent).clipShape(Circle()).disabled(!store.session.streaming && (!store.session.canSend || store.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)).help(store.session.streaming ? "Stop response" : "Send message").padding(8)
@@ -442,10 +466,13 @@ struct PanelView:View {
    if preferences.metrics {Text("Ready \(Int(store.readyMs)) ms · First \(Int(store.session.metrics["first-token"] ?? 0)) ms · Total \(Int(store.session.metrics["response"] ?? 0)) ms").help("Cold starts: \(store.coldStarts), warm reopens: \(store.warmReopens)")}
   }.font(.system(size:10)).foregroundStyle(.secondary)
  }
- private var modelLabel:String {
-  let selected=store.session.selectedModel
-  let label=store.session.models.first(where:{$0.model == selected})?.displayName ?? selected
+ static func headerModelLabel(for session:ChatSession)->String {
+  let selected=session.selectedModel
+  let label=session.models.first(where:{$0.model == selected})?.displayName ?? selected
   return label.isEmpty ? "Model" : label
+ }
+ private var modelLabel:String {
+  Self.headerModelLabel(for:store.session)
  }
 }
 struct DragHeader:NSViewRepresentable {
@@ -613,5 +640,34 @@ private struct HistoryRowDeleteButton:NSViewRepresentable {
   button.onDelete=action
   button.setAccessibilityLabel("Delete \(title)")
   button.setAccessibilityIdentifier("history-delete-\(conversationId)")
+ }
+}
+
+@MainActor final class OpenSettingsNSButton:NSButton {
+ var onOpenSettings:(()->Void)?
+ override init(frame frameRect:NSRect) {
+  super.init(frame:frameRect)
+  title="Open Settings…"
+  bezelStyle = .rounded
+  bezelColor = .controlAccentColor
+  controlSize = .large
+  target=self
+  action=#selector(pressed)
+  setAccessibilityLabel("Open Settings…")
+  setAccessibilityIdentifier("speedchat-open-settings-button")
+ }
+ required init?(coder:NSCoder) {fatalError()}
+ @objc private func pressed() {onOpenSettings?()}
+}
+
+private struct OpenSettingsButton:NSViewRepresentable {
+ let action:()->Void
+ func makeNSView(context:Context)->OpenSettingsNSButton {
+  let button=OpenSettingsNSButton()
+  button.onOpenSettings=action
+  return button
+ }
+ func updateNSView(_ button:OpenSettingsNSButton,context:Context) {
+  button.onOpenSettings=action
  }
 }
