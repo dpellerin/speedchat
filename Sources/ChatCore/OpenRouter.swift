@@ -311,33 +311,103 @@ public enum OpenRouterClient {
         var citations: [(url: String, title: String)]
     }
 
+    private enum ResolvedAttachment {
+        case data(Data)
+        case omitted
+        case unavailable
+    }
+
+    private static func resolveAttachments(
+        for messages: [ChatMessage],
+        currentTurnUserIndex: Int?,
+        attachmentDataLoader: (@Sendable (ImageAttachment) -> Data?)?
+    ) -> [[ResolvedAttachment]] {
+        var resolved = messages.map { Array(repeating: ResolvedAttachment.omitted, count: $0.attachments.count) }
+        var combinedBytes = 0
+
+        if let currentIndex = currentTurnUserIndex,
+           messages.indices.contains(currentIndex),
+           messages[currentIndex].role == "user" {
+            for (attachmentIndex, attachment) in messages[currentIndex].attachments.enumerated() {
+                if let data = attachmentDataLoader?(attachment) {
+                    resolved[currentIndex][attachmentIndex] = .data(data)
+                    combinedBytes += data.count
+                } else {
+                    resolved[currentIndex][attachmentIndex] = .unavailable
+                }
+            }
+        }
+
+        var replayedEarlierImages = 0
+        var budgetExhausted = false
+
+        for messageIndex in stride(from: messages.count - 1, through: 0, by: -1) {
+            if messageIndex == currentTurnUserIndex { continue }
+            let message = messages[messageIndex]
+            guard message.role == "user", !message.attachments.isEmpty else { continue }
+            for attachmentIndex in stride(from: message.attachments.count - 1, through: 0, by: -1) {
+                if budgetExhausted || replayedEarlierImages >= ImageAttachmentLimits.maxReplayedEarlierImages {
+                    resolved[messageIndex][attachmentIndex] = .omitted
+                    continue
+                }
+                let attachment = message.attachments[attachmentIndex]
+                guard let data = attachmentDataLoader?(attachment) else {
+                    resolved[messageIndex][attachmentIndex] = .unavailable
+                    continue
+                }
+                if combinedBytes + data.count <= ImageAttachmentLimits.maxCombinedReplayBytes {
+                    resolved[messageIndex][attachmentIndex] = .data(data)
+                    combinedBytes += data.count
+                    replayedEarlierImages += 1
+                } else {
+                    resolved[messageIndex][attachmentIndex] = .omitted
+                    budgetExhausted = true
+                }
+            }
+        }
+
+        return resolved
+    }
+
     private static func serializeMessageContent(
         _ msg: ChatMessage,
-        isCurrentTurn: Bool,
-        attachmentDataLoader: (@Sendable (ImageAttachment) -> Data?)?
+        resolvedAttachments: [ResolvedAttachment]
     ) -> Any {
         guard msg.role == "user", !msg.attachments.isEmpty else {
-            return msg.text
-        }
-        guard isCurrentTurn, let loader = attachmentDataLoader else {
             return msg.text
         }
         var parts = [[String: Any]]()
         if !msg.text.isEmpty {
             parts.append(["type": "text", "text": msg.text])
         }
-        for attachment in msg.attachments {
-            if let data = loader(attachment) {
+        for (attachment, resolved) in zip(msg.attachments, resolvedAttachments) {
+            switch resolved {
+            case .data(let data):
                 let dataURL = "data:\(attachment.mediaType);base64,\(data.base64EncodedString())"
                 parts.append([
                     "type": "image_url",
                     "image_url": ["url": dataURL],
                 ])
-            } else {
+            case .omitted:
+                parts.append(["type": "text", "text": "[Earlier image omitted]"])
+            case .unavailable:
                 parts.append(["type": "text", "text": "[Image unavailable]"])
             }
         }
         return parts.isEmpty ? msg.text : parts
+    }
+
+    private static func beamQuotedHistoryEntry(for message: ChatMessage) -> String {
+        let speaker = message.role == "user" ? "User" : "Assistant"
+        guard !message.attachments.isEmpty else {
+            return "\(speaker): \(message.text)"
+        }
+        let count = message.attachments.count
+        let marker = count == 1 ? "[1 image attached]" : "[\(count) images attached]"
+        if message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "\(speaker): \(marker)"
+        }
+        return "\(speaker): \(message.text) \(marker)"
     }
 
     private static func runSingleStream(
@@ -355,7 +425,7 @@ public enum OpenRouterClient {
             // Old chats and replies from other models have no Beam reasoning.
             // Preserve their visible history as quoted user context, rather
             // than inventing reasoning or disabling the provider's guard.
-            let history = messages[...lastMissing].map { "\($0.role == "user" ? "User" : "Assistant"): \($0.text)" }.joined(separator: "\n\n")
+            let history = messages[...lastMissing].map(beamQuotedHistoryEntry(for:)).joined(separator: "\n\n")
             let context = "[Earlier conversation, supplied as context only:\n\(history)\nEnd of earlier conversation.]\n\n"
             messages = Array(messages.dropFirst(lastMissing + 1))
             if messages.first?.role == "user" {
@@ -365,11 +435,15 @@ public enum OpenRouterClient {
             }
         }
         let currentTurnUserIndex = messages.lastIndex(where: { $0.role == "user" })
+        let resolvedAttachments = resolveAttachments(
+            for: messages,
+            currentTurnUserIndex: currentTurnUserIndex,
+            attachmentDataLoader: options.attachmentDataLoader
+        )
         for (index, msg) in messages.enumerated() {
             let content = serializeMessageContent(
                 msg,
-                isCurrentTurn: index == currentTurnUserIndex,
-                attachmentDataLoader: options.attachmentDataLoader
+                resolvedAttachments: resolvedAttachments[index]
             )
             var message: [String: Any] = ["role": msg.role, "content": content]
             if replayReasoning, msg.role == "assistant", let reasoning = msg.reasoning, !reasoning.isEmpty {
