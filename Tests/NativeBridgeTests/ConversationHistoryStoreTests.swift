@@ -3,24 +3,24 @@ import Foundation
 import Testing
 @testable import SpeedChat
 
-@Test func bridgeListsAndOpensSavedConversationsOnlineWithoutCodexResumeUntilNextSend() async throws {
+@Test func bridgeListsAndOpensSavedConversationsOnline() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("bridge-history-online-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
 
     let stateURL = root.appendingPathComponent("state.json")
+    let configURL = root.appendingPathComponent("openrouter.json")
+    try OpenRouterClient.saveConfig(key: "test-or-key", to: configURL)
     let conv1 = SavedConversation(
         id: "conv-older",
         title: "Older trip",
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-older",
         messages: [
             ChatMessage(id: "u1", role: "user", text: "Plan Lisbon"),
             ChatMessage(id: "a1", role: "assistant", text: "Visit Alfama."),
-        ],
-        codexSyncedCount: 2
+        ]
     )
     let conv2 = SavedConversation(
         id: "conv-newer",
@@ -28,46 +28,13 @@ import Testing
         createdAt: "2026-04-02T10:00:00.000Z",
         updatedAt: "2026-04-02T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-newer",
         messages: [
             ChatMessage(id: "u2", role: "user", text: "Sourdough tips"),
             ChatMessage(id: "a2", role: "assistant", text: "Use warm water."),
-        ],
-        codexSyncedCount: 2
+        ]
     )
     try StateStore.saveActiveConversation(conv1, to: stateURL)
     try StateStore.saveActiveConversation(conv2, to: stateURL)
-
-    let resumeLog = root.appendingPathComponent("resumes.log")
-    let codex = root.appendingPathComponent("fake-codex")
-    let script = """
-    #!/usr/bin/env python3
-    import json, sys
-    log_path = \(String(reflecting: resumeLog.path))
-    for raw in sys.stdin:
-        msg = json.loads(raw)
-        if "id" not in msg:
-            continue
-        method, mid = msg["method"], msg["id"]
-        if method == "initialize" or method == "thread/name/set":
-            print(json.dumps({"id": mid, "result": {}}), flush=True)
-        elif method == "model/list":
-            print(json.dumps({"id": mid, "result": {"data": [{"model": "gpt-6-luna", "displayName": "GPT-6 Luna", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]}}), flush=True)
-        elif method == "thread/resume":
-            tid = msg["params"]["threadId"]
-            with open(log_path, "a") as f:
-                f.write(tid + "\\n")
-            print(json.dumps({"id": mid, "result": {"thread": {"id": tid, "name": "Resumed", "turns": []}}}), flush=True)
-        elif method == "turn/start":
-            tid = msg["params"]["threadId"]
-            cid = msg["params"]["clientUserMessageId"]
-            print(json.dumps({"id": mid, "result": {"turn": {"id": "turn-1"}}}), flush=True)
-            print(json.dumps({"method": "item/started", "params": {"threadId": tid, "turnId": "turn-1", "item": {"id": "ru", "type": "userMessage", "clientId": cid, "content": msg["params"]["input"]}}}), flush=True)
-            print(json.dumps({"method": "item/completed", "params": {"threadId": tid, "turnId": "turn-1", "item": {"id": "ra", "type": "agentMessage", "text": "Continued!"}}}), flush=True)
-            print(json.dumps({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": "turn-1", "status": "completed"}}}), flush=True)
-    """
-    try script.write(to: codex, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: codex.path)
 
     let bridge = BridgeProcess()
     let (events, sink) = AsyncStream<BridgeEvent>.makeStream()
@@ -78,8 +45,8 @@ import Testing
     defer { timeout.cancel() }
 
     let fixtureNow = try #require(StateStore.parseTimestamp("2026-04-03T10:00:00Z"))
-    bridge.start(codexOverride: codex.path, options: ChatClientOptions(
-        openRouterConfigURL: root.appendingPathComponent("openrouter.json"),
+    bridge.start(options: ChatClientOptions(
+        openRouterConfigURL: configURL,
         stateURL: stateURL,
         env: [:],
         now: { fixtureNow }
@@ -96,23 +63,19 @@ import Testing
     #expect(historyEvent.type == "history")
     #expect(historyEvent.history?.map(\.id) == ["conv-newer", "conv-older"])
 
-    // Clear resume log after initial connect, then open conv-older: ZERO thread/resume calls!
-    try "".write(to: resumeLog, atomically: true, encoding: .utf8)
     bridge.send(["type": "openConversation", "conversationId": "conv-older"])
     let opened = try #require(await iter.next())
     #expect(opened.type == "ready")
     #expect(opened.conversationId == "conv-older")
     #expect(opened.messages?.map(\.text) == ["Plan Lisbon", "Visit Alfama."])
-    let resumesAfterOpen = try String(contentsOf: resumeLog, encoding: .utf8)
-    #expect(resumesAfterOpen.isEmpty)
 
     await withCheckedContinuation { cont in
         bridge.close { cont.resume() }
     }
 }
 
-@Test func bridgeListsAndOpensSavedConversationsWhileOffline() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("bridge-history-offline-" + UUID().uuidString)
+@Test func bridgeListsAndOpensSavedConversationsWhileUnconfigured() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("bridge-history-unconfigured-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
 
@@ -123,7 +86,6 @@ import Testing
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-1",
         messages: [ChatMessage(id: "u1", role: "user", text: "Hello offline 1")]
     )
     let conv2 = SavedConversation(
@@ -132,15 +94,10 @@ import Testing
         createdAt: "2026-04-02T10:00:00.000Z",
         updatedAt: "2026-04-02T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-2",
         messages: [ChatMessage(id: "u2", role: "user", text: "Hello offline 2")]
     )
     try StateStore.saveActiveConversation(conv1, to: stateURL)
     try StateStore.saveActiveConversation(conv2, to: stateURL)
-
-    let failingCodex = root.appendingPathComponent("failing-codex")
-    try "#!/bin/sh\nexit 17\n".write(to: failingCodex, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failingCodex.path)
 
     let bridge = BridgeProcess()
     let (events, sink) = AsyncStream<BridgeEvent>.makeStream()
@@ -151,7 +108,7 @@ import Testing
     defer { timeout.cancel() }
 
     let fixtureNow = try #require(StateStore.parseTimestamp("2026-04-03T10:00:00Z"))
-    bridge.start(codexOverride: failingCodex.path, options: ChatClientOptions(
+    bridge.start(options: ChatClientOptions(
         openRouterConfigURL: root.appendingPathComponent("openrouter.json"),
         stateURL: stateURL,
         env: [:],
@@ -160,7 +117,7 @@ import Testing
 
     var iter = events.makeAsyncIterator()
     let initial = try #require(await iter.next())
-    #expect(initial.type == "offlineConversation")
+    #expect(initial.type == "unconfigured")
     #expect(initial.conversationId == "conv-2")
 
     bridge.send(["type": "listHistory"])
@@ -170,11 +127,11 @@ import Testing
 
     bridge.send(["type": "openConversation", "conversationId": "conv-1"])
     let opened = try #require(await iter.next())
-    #expect(opened.type == "offlineConversation")
+    #expect(opened.type == "unconfigured")
     #expect(opened.conversationId == "conv-1")
     #expect(opened.messages?.map(\.text) == ["Hello offline 1"])
     #expect(opened.models == [])
-    #expect(opened.notice?.hasPrefix("Offline · ") == true)
+    #expect(opened.notice == ChatSession.unconfiguredNotice)
 
     await withCheckedContinuation { cont in
         bridge.close { cont.resume() }
@@ -194,7 +151,7 @@ import Testing
     #expect(!store.showingHistory)
 
     // Ready allows History and preserves active conversation's draft across switches.
-    let models = [ChatModel(model: "gpt-6-luna", displayName: "GPT-6 Luna", provider: "openai")]
+    let models = [ChatModel(model: "anthropic/claude-sonnet-4.6", displayName: "Claude Sonnet 4.6")]
     let entryA = HistoryEntry(id: "conv-a", title: "Trip to Lisbon", updatedAt: "2026-04-02T10:00:00.000Z", preview: "Visit Alfama.", model: "gpt-6-luna", messageCount: 2)
     let entryB = HistoryEntry(id: "conv-b", title: "Sourdough starter", updatedAt: "2026-04-01T10:00:00.000Z", preview: "Feed twice daily.", model: "gpt-6-luna", messageCount: 2)
     backend.emit(BridgeEvent(
@@ -314,9 +271,9 @@ import Testing
     ))
     try await waitForHistoryCondition { store.session.conversationId == "conv-b" }
 
-    // History stays usable after a fatal offline disconnect (stream does not finish on fatal).
-    backend.emit(BridgeEvent(type: "fatal", message: "Codex stopped."))
-    try await waitForHistoryCondition { store.session.phase == .offline }
+    // History stays usable when unconfigured.
+    backend.emit(BridgeEvent(type: "modelsUpdated", models: [], model: "", notice: ChatSession.unconfiguredNotice))
+    try await waitForHistoryCondition { store.session.phase == .unconfigured }
     store.openHistory()
     #expect(store.showingHistory)
     backend.emit(BridgeEvent(type: "history", history: [entryA]))
@@ -325,14 +282,14 @@ import Testing
     #expect(!store.showingHistory)
     #expect(store.draft == "Draft for A")
     backend.emit(BridgeEvent(
-        type: "offlineConversation",
+        type: "unconfigured",
         conversationId: "conv-a",
         messages: [ChatMessage(id: "a-u1", role: "user", text: "Plan Lisbon")],
         models: [],
-        model: "gpt-6-luna",
-        notice: "Offline · Codex stopped."
+        model: "anthropic/claude-sonnet-4.6",
+        notice: ChatSession.unconfiguredNotice
     ))
-    try await waitForHistoryCondition { store.session.conversationId == "conv-a" && store.session.phase == .offline }
+    try await waitForHistoryCondition { store.session.conversationId == "conv-a" && store.session.phase == .unconfigured }
 
     store.stop()
 }
@@ -368,25 +325,25 @@ import Testing
     #expect(historyCount == 2)
 }
 
-@Test func bridgeSearchesHistoryAndForwardsScrollToMessageIdOnlineAndOffline() async throws {
+@Test func bridgeSearchesHistoryAndForwardsScrollToMessageIdOnlineAndUnconfigured() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("bridge-history-search-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
 
     let stateURL = root.appendingPathComponent("state.json")
+    let configURL = root.appendingPathComponent("openrouter.json")
+    try OpenRouterClient.saveConfig(key: "test-or-key", to: configURL)
     let convLisbon = SavedConversation(
         id: "conv-lisbon",
         title: "Portugal coastal itinerary",
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-lisbon",
         messages: [
             ChatMessage(id: "m1", role: "user", text: "Plan a coastal trip."),
             ChatMessage(id: "m2", role: "assistant", text: "Start in Porto."),
             ChatMessage(id: "m3", role: "assistant", text: "Ride Tram 28 through Alfama at sunrise."),
-        ],
-        codexSyncedCount: 3
+        ]
     )
     let convBeam = SavedConversation(
         id: "conv-beam",
@@ -394,37 +351,15 @@ import Testing
         createdAt: "2026-04-02T10:00:00.000Z",
         updatedAt: "2026-04-02T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-beam",
         messages: [
             ChatMessage(id: "b1", role: "user", text: "Medium roast advice"),
             ChatMessage(id: "b2", role: "assistant", text: "Watch first crack.", reasoning: "SECRET ALFAMA TRAM REASONING"),
-        ],
-        codexSyncedCount: 2
+        ]
     )
     try StateStore.saveActiveConversation(convLisbon, to: stateURL)
     try StateStore.saveActiveConversation(convBeam, to: stateURL)
 
-    // 1. Online bridge search and open with scrollToMessageId.
-    let codex = root.appendingPathComponent("fake-codex")
-    let script = """
-    #!/usr/bin/env python3
-    import json, sys
-    for raw in sys.stdin:
-        msg = json.loads(raw)
-        if "id" not in msg:
-            continue
-        method, mid = msg["method"], msg["id"]
-        if method == "initialize":
-            print(json.dumps({"id": mid, "result": {}}), flush=True)
-        elif method == "model/list":
-            print(json.dumps({"id": mid, "result": {"data": [{"model": "gpt-6-luna", "displayName": "GPT-6 Luna", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]}}), flush=True)
-        elif method == "thread/resume":
-            tid = msg["params"]["threadId"]
-            print(json.dumps({"id": mid, "result": {"thread": {"id": tid, "name": "Resumed", "turns": []}}}), flush=True)
-    """
-    try script.write(to: codex, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: codex.path)
-
+    // 1. Configured bridge search and open with scrollToMessageId.
     let onlineBridge = BridgeProcess()
     let (onlineEvents, onlineSink) = AsyncStream<BridgeEvent>.makeStream()
     let onlineTimeout = Task {
@@ -434,8 +369,8 @@ import Testing
     defer { onlineTimeout.cancel() }
 
     let fixtureNow = try #require(StateStore.parseTimestamp("2026-04-03T10:00:00Z"))
-    onlineBridge.start(codexOverride: codex.path, options: ChatClientOptions(
-        openRouterConfigURL: root.appendingPathComponent("openrouter.json"),
+    onlineBridge.start(options: ChatClientOptions(
+        openRouterConfigURL: configURL,
         stateURL: stateURL,
         env: [:],
         now: { fixtureNow }
@@ -463,44 +398,41 @@ import Testing
         onlineBridge.close { cont.resume() }
     }
 
-    // 2. Offline bridge search and open with scrollToMessageId.
-    let failingCodex = root.appendingPathComponent("failing-codex")
-    try "#!/bin/sh\nexit 17\n".write(to: failingCodex, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failingCodex.path)
-
-    let offlineBridge = BridgeProcess()
-    let (offlineEvents, offlineSink) = AsyncStream<BridgeEvent>.makeStream()
-    let offlineTimeout = Task {
+    // 2. Unconfigured bridge search and open with scrollToMessageId.
+    try OpenRouterClient.saveConfig(key: "", to: configURL)
+    let unconfiguredBridge = BridgeProcess()
+    let (unconfiguredEvents, unconfiguredSink) = AsyncStream<BridgeEvent>.makeStream()
+    let unconfiguredTimeout = Task {
         try? await Task.sleep(for: .seconds(5))
-        offlineSink.finish()
+        unconfiguredSink.finish()
     }
-    defer { offlineTimeout.cancel() }
+    defer { unconfiguredTimeout.cancel() }
 
-    offlineBridge.start(codexOverride: failingCodex.path, options: ChatClientOptions(
-        openRouterConfigURL: root.appendingPathComponent("openrouter.json"),
+    unconfiguredBridge.start(options: ChatClientOptions(
+        openRouterConfigURL: configURL,
         stateURL: stateURL,
         env: [:],
         now: { fixtureNow }
-    )) { offlineSink.yield($0) }
+    )) { unconfiguredSink.yield($0) }
 
-    var offlineIter = offlineEvents.makeAsyncIterator()
-    let initialOffline = try #require(await offlineIter.next())
-    #expect(initialOffline.type == "offlineConversation")
+    var unconfiguredIter = unconfiguredEvents.makeAsyncIterator()
+    let initialUnconfigured = try #require(await unconfiguredIter.next())
+    #expect(initialUnconfigured.type == "unconfigured")
 
-    offlineBridge.send(["type": "listHistory", "query": "alfama"])
-    let offlineSearch = try #require(await offlineIter.next())
-    #expect(offlineSearch.type == "history")
-    #expect(offlineSearch.query == "alfama")
-    #expect(offlineSearch.history?.map(\.id) == ["conv-lisbon"])
+    unconfiguredBridge.send(["type": "listHistory", "query": "alfama"])
+    let unconfiguredSearch = try #require(await unconfiguredIter.next())
+    #expect(unconfiguredSearch.type == "history")
+    #expect(unconfiguredSearch.query == "alfama")
+    #expect(unconfiguredSearch.history?.map(\.id) == ["conv-lisbon"])
 
-    offlineBridge.send(["type": "openConversation", "conversationId": "conv-lisbon", "scrollToMessageId": "m3"])
-    let openedOffline = try #require(await offlineIter.next())
-    #expect(openedOffline.type == "offlineConversation")
-    #expect(openedOffline.conversationId == "conv-lisbon")
-    #expect(openedOffline.scrollToMessageId == "m3")
+    unconfiguredBridge.send(["type": "openConversation", "conversationId": "conv-lisbon", "scrollToMessageId": "m3"])
+    let openedUnconfigured = try #require(await unconfiguredIter.next())
+    #expect(openedUnconfigured.type == "unconfigured")
+    #expect(openedUnconfigured.conversationId == "conv-lisbon")
+    #expect(openedUnconfigured.scrollToMessageId == "m3")
 
     await withCheckedContinuation { cont in
-        offlineBridge.close { cont.resume() }
+        unconfiguredBridge.close { cont.resume() }
     }
 }
 
@@ -511,7 +443,7 @@ import Testing
     store.shouldFocusComposer = { true }
 
     store.connect()
-    let models = [ChatModel(model: "gpt-6-luna", displayName: "GPT-6 Luna", provider: "openai")]
+    let models = [ChatModel(model: "anthropic/claude-sonnet-4.6", displayName: "Claude Sonnet 4.6")]
     let activeMessages = [
         ChatMessage(id: "a-m1", role: "user", text: "Plan Lisbon"),
         ChatMessage(id: "a-m2", role: "assistant", text: "Ride Tram 28 through Alfama."),
@@ -626,7 +558,7 @@ import Testing
     let store = ChatStore { backend }
     store.connect()
 
-    let models = [ChatModel(model: "gpt-6-luna", displayName: "GPT-6 Luna", provider: "openai")]
+    let models = [ChatModel(model: "anthropic/claude-sonnet-4.6", displayName: "Claude Sonnet 4.6")]
     let messages = [
         ChatMessage(id: "m1", role: "user", text: "Plan Lisbon"),
         ChatMessage(id: "m2", role: "assistant", text: "Ride Tram 28 through Alfama."),

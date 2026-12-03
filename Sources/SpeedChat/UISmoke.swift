@@ -176,65 +176,16 @@ extension AppDelegate {
      if let view=self.panel.contentView,let bitmap=view.bitmapImageRepForCachingDisplay(in:view.bounds) {view.cacheDisplay(in:view.bounds,to:bitmap);try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/new-chat-\(reset).png"))}
     }
     let pending=ChatMessage(id:"delivery-prompt",role:"user",text:"When does the orchard open?")
-    self.store.session.receive(BridgeEvent(type:"ready",messages:[pending],models:ready.models,model:"gpt-6-luna",
-                                          codexRetry:CodexRetry(userMessageId:pending.id,action:.checkDelivery)))
-    self.store.retry()
-    let retryExecutionID=self.store.session.executionID
-    let retryCommand=self.store.fixtureCommands.last
-    check("Retry checks delivery of the original prompt",
-          retryExecutionID != nil && retryCommand?["type"] == "retryCodex" &&
-          retryCommand?["itemId"] == pending.id && retryCommand?["executionID"] == retryExecutionID?.uuidString &&
-          self.store.session.messages == [pending])
-    self.store.session.receive(BridgeEvent(type:"conversationUpdated",messages:[pending],
-                                          codexRetry:CodexRetry(userMessageId:pending.id,action:.resend),
-                                          executionID:retryExecutionID))
-    let warning="Codex may already have received this message. Sending it again could duplicate it."
-    for _ in 0..<30 {
-     if self.store.fixtureStatusNotice == warning {break}
-     try? await Task.sleep(for:.milliseconds(25))
-    }
-    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
-    check("Panel displays the uncertainty warning before resend",
-          self.panel.isVisible && self.store.fixtureStatusNotice == warning)
-    self.store.resend()
-    let resendExecutionID=self.store.session.executionID
-    let resendCommand=self.store.fixtureCommands.last
-    check("Explicit resend dispatches the original prompt and preserves one row",
-          resendExecutionID != nil && resendExecutionID != retryExecutionID &&
-          resendCommand?["type"] == "resendCodex" && resendCommand?["itemId"] == pending.id &&
-          resendCommand?["executionID"] == resendExecutionID?.uuidString &&
-          self.store.session.messages == [pending])
-    self.store.session.receive(BridgeEvent(type:"done",executionID:resendExecutionID))
-
-    let later=ChatMessage(id:"later-prompt",role:"user",text:"Are the trails open?")
-    self.store.session.receive(BridgeEvent(type:"ready",messages:[pending,later],models:ready.models,model:"gpt-6-luna",
-                                          codexRetry:CodexRetry(userMessageId:pending.id,action:.checkDelivery)))
-    self.store.retry()
-    self.store.session.receive(BridgeEvent(type:"codexReplyResumed",messages:[pending,later],itemId:pending.id))
-    let commands=self.store.fixtureCommands.count
-    self.store.draft="Another question"
-    self.store.send()
-    check("Panel gates Send while the original Codex reply streams",
-          self.store.session.streaming && self.store.fixtureCommands.count == commands)
     let reply=ChatMessage(id:"live-reply",role:"assistant",text:"The orchard opens at noon.")
-    self.store.session.receive(BridgeEvent(type:"delta",itemId:reply.id,delta:"The orchard"))
-    self.store.session.receive(BridgeEvent(type:"message",itemId:reply.id,text:reply.text))
-    self.store.session.receive(BridgeEvent(type:"done"))
+    let unconfiguredNotice=ChatSession.unconfiguredNotice
+    self.store.session.receive(BridgeEvent(type:"unconfigured",conversationId:"conv-offline-a",messages:[pending,reply],models:[],model:"deepseek/deepseek-v4.1-flash",notice:unconfiguredNotice))
     try? await Task.sleep(for:.milliseconds(150))
     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
-    check("Panel renders the original Codex reply in its own turn",
-          self.store.session.messages == [pending,reply,later] && self.store.session.canSend &&
+    check("Panel shows the saved conversation while unconfigured",
+          self.store.session.phase == .unconfigured && !self.store.session.canSend && self.store.fixtureStatusNotice == unconfiguredNotice &&
           (self.panel.contentView.map(findProse) ?? []).contains {$0.storage.string == reply.text && !$0.visibleRect.isEmpty})
 
-    let offlineNotice="Codex is offline. Reconnect to continue."
-    self.store.session.receive(BridgeEvent(type:"offlineConversation",conversationId:"conv-offline-a",messages:[pending,reply],models:[],model:"gpt-6-luna",notice:offlineNotice))
-    try? await Task.sleep(for:.milliseconds(150))
-    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
-    check("Panel shows the saved conversation while offline",
-          self.store.session.phase == .offline && !self.store.session.canSend && self.store.fixtureStatusNotice == offlineNotice &&
-          (self.panel.contentView.map(findProse) ?? []).contains {$0.storage.string == reply.text && !$0.visibleRect.isEmpty})
-
-    // Conversation History smoke checks: status menu entry, offline browse/open,
+    // Conversation History smoke checks: status menu entry, unconfigured browse/open,
     // online in-place UI with compact header, keyboard navigation, scroll-to-bottom,
     // per-conversation draft preservation, and Esc / hide abandon back to composer focus.
     check("Status menu includes History with Command-K shortcut",
@@ -243,8 +194,8 @@ extension AppDelegate {
     let smokeNow=Date()
     let iso=ISO8601DateFormatter()
     iso.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
-    let historyA=HistoryEntry(id:"conv-offline-a",title:"Orchard opening hours",updatedAt:iso.string(from:smokeNow.addingTimeInterval(-120)),preview:"The orchard opens at noon.",model:"gpt-6-luna",messageCount:2)
-    let historyB=HistoryEntry(id:"conv-older-b",title:"Lisbon weekend itinerary",updatedAt:iso.string(from:smokeNow.addingTimeInterval(-7200)),preview:"Start in Alfama and ride Tram 28.",model:"gpt-6-sol",messageCount:10)
+    let historyA=HistoryEntry(id:"conv-offline-a",title:"Orchard opening hours",updatedAt:iso.string(from:smokeNow.addingTimeInterval(-120)),preview:"The orchard opens at noon.",model:"deepseek/deepseek-v4.1-flash",messageCount:2)
+    let historyB=HistoryEntry(id:"conv-older-b",title:"Lisbon weekend itinerary",updatedAt:iso.string(from:smokeNow.addingTimeInterval(-7200)),preview:"Start in Alfama and ride Tram 28.",model:"qwen/qwen3.8-flash",messageCount:10)
 
     self.store.openHistory()
     self.store.receive(BridgeEvent(type:"history",history:[]))
@@ -260,7 +211,7 @@ extension AppDelegate {
     let historyWindows=NSApp.windows.filter{$0 !== self.panel && $0.isVisible}
     let historyHeaderCompact=self.panel.contentView.flatMap(findDrag).map{$0.bounds.height <= 32} ?? false
     let populatedHistoryScrollable=self.panel.contentView.map{hasScrollView($0) && composerIn($0) == nil} ?? false
-    check("History opens in-place inside Panel while offline with empty state and compact header",
+    check("History opens in-place inside Panel while unconfigured with empty state and compact header",
           self.store.showingHistory && historyWindows.isEmpty && historyHeaderCompact && emptyHistoryRendered && populatedHistoryScrollable &&
           self.store.fixtureCommands.last?["type"] == "listHistory")
     if let content=self.panel.contentView,let bitmap=content.bitmapImageRepForCachingDisplay(in:content.bounds) {content.cacheDisplay(in:content.bounds,to:bitmap);try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/history.png"))}
@@ -273,17 +224,17 @@ extension AppDelegate {
      }
      return ChatMessage(id:"lisbon-\(idx)",role:idx.isMultiple(of:2) ? "user" : "assistant",text:idx == 13 ? "Final Lisbon recommendation at bottom." : String(repeating:"Lisbon notes paragraph \(idx). ",count:14))
     }
-    self.store.receive(BridgeEvent(type:"offlineConversation",conversationId:historyB.id,messages:offlineResumedMessages,models:[],model:"gpt-6-sol",notice:offlineNotice))
+    self.store.receive(BridgeEvent(type:"unconfigured",conversationId:historyB.id,messages:offlineResumedMessages,models:[],model:"qwen/qwen3.8-flash",notice:unconfiguredNotice))
     try? await Task.sleep(for:.milliseconds(200))
     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
-    check("Selecting a saved conversation while offline opens it in read-only mode scrolled to bottom",
-          !self.store.showingHistory && self.store.session.phase == .offline && self.store.session.conversationId == historyB.id &&
+    check("Selecting a saved conversation while unconfigured opens it in read-only mode scrolled to bottom",
+          !self.store.showingHistory && self.store.session.phase == .unconfigured && self.store.session.conversationId == historyB.id &&
           self.store.fixtureCommands.last == ["type":"openConversation","conversationId":historyB.id] &&
           (self.panel.contentView.map(findProse) ?? []).contains {$0.storage.string == "Final Lisbon recommendation at bottom." && !$0.visibleRect.isEmpty})
 
     // Online ready mode: search bar no-match empty state, inline clear, Esc with query text,
     // and selecting a search match (including re-selecting the active conversation) scrolling to the matched message with Latest pill available.
-    self.store.receive(BridgeEvent(type:"ready",conversationId:historyB.id,messages:offlineResumedMessages,models:ready.models,model:"gpt-6-sol"))
+    self.store.receive(BridgeEvent(type:"ready",conversationId:historyB.id,messages:offlineResumedMessages,models:ready.models,model:"qwen/qwen3.8-flash"))
     self.store.draft="Unsent Lisbon note"
     self.store.openHistory()
     try? await Task.sleep(for:.milliseconds(150))
@@ -501,7 +452,7 @@ extension AppDelegate {
      // SwiftUI's virtual buttons are absent from in-process AX children. Send
      // mouse events only to this fixture window, at the screenshot-verified
      // Details position (100 points from right edge beside Retry, or 46 points when alone).
-     let detailsOffset:CGFloat=(self.store.session.canRetryOpenRouter || self.store.session.visibleCodexRetry != nil) ? 100 : 46
+     let detailsOffset:CGFloat=self.store.session.canRetry ? 100 : 46
      let screen=NSPoint(x:self.panel.frame.maxX-detailsOffset,y:notice.accessibilityFrame().midY)
      let point=self.panel.convertPoint(fromScreen:screen)
      for type in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {

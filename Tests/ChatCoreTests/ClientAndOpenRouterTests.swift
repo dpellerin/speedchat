@@ -2,165 +2,6 @@ import Testing
 import Foundation
 @testable import ChatCore
 
-final class FakeCodexTransport: CodexTransport, @unchecked Sendable {
-    private let lock = NSLock()
-    var onNotification: (@Sendable (CodexNotification) -> Void)?
-    var onExit: (@Sendable () -> Void)?
-    private var recordedCalls = [(method: String, params: [String: Any])]()
-    var calls: [(method: String, params: [String: Any])] { sync { recordedCalls } }
-    var failStart = false
-    var failThreadStart = false
-    var missingThreadId = false
-    var threadStartModel = "gpt-6-luna"
-    var resumeResult: Result<CodexPayload, Error> = .success(CodexPayload())
-    var beforeThreadRead: (() -> Void)?
-    var readResult: Result<CodexPayload, Error> = .success(CodexPayload())
-    var turnStartError: Error?
-    var beforeTurnStartDispatch: (() -> Void)?
-    var turnInterruptError: Error?
-    var beforeTurnInterrupt: (() -> Void)?
-    var holdTurnStart = false
-    var holdSettings = false
-    var holdFirstRename = false
-    private var turnStartContinuation: CheckedContinuation<CodexPayload, Error>?
-    private var settingsContinuation: CheckedContinuation<CodexPayload, Error>?
-    private var renameContinuation: CheckedContinuation<CodexPayload, Error>?
-    private var threadCounter = 0
-
-    private func sync<T>(_ body: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
-    }
-
-    func start(cwd: URL?) async throws {
-        if failStart {
-            throw NSError(domain: "test", code: 401, userInfo: [NSLocalizedDescriptionKey: "unauthorized"])
-        }
-    }
-
-    func stop() async {}
-
-    var turnStartIsHeld: Bool { sync { turnStartContinuation != nil } }
-
-    func releaseTurnStart(turnId: String = "t", turn: [String: Any]? = nil, error: Error? = nil) {
-        let cont = sync { () -> CheckedContinuation<CodexPayload, Error>? in
-            let c = turnStartContinuation
-            turnStartContinuation = nil
-            holdTurnStart = false
-            return c
-        }
-        if let error {
-            cont?.resume(throwing: error)
-        } else {
-            cont?.resume(returning: CodexPayload(["turn": turn ?? ["id": turnId]]))
-        }
-    }
-
-    func releaseSettings() {
-        let cont = sync { () -> CheckedContinuation<CodexPayload, Error>? in
-            let c = settingsContinuation
-            settingsContinuation = nil
-            holdSettings = false
-            return c
-        }
-        cont?.resume(returning: CodexPayload([:]))
-    }
-
-    func releaseRename() {
-        let cont = sync { () -> CheckedContinuation<CodexPayload, Error>? in
-            let c = renameContinuation
-            renameContinuation = nil
-            holdFirstRename = false
-            return c
-        }
-        cont?.resume(returning: CodexPayload([:]))
-    }
-
-    func request(
-        method: String, params: [String: Any], timeoutMs: Int, whileCurrent: @escaping @Sendable () -> Bool
-    ) async throws -> [String: Any] {
-        if method == "turn/start" { beforeTurnStartDispatch?() }
-        guard whileCurrent() else { throw CodexRequestNotSent() }
-        return try await request(method: method, params: params, timeoutMs: timeoutMs)
-    }
-
-    func request(method: String, params: [String: Any], timeoutMs: Int) async throws -> [String: Any] {
-        let (shouldHoldTurn, shouldHoldSettings, shouldHoldRename) = sync { () -> (Bool, Bool, Bool) in
-            recordedCalls.append((method: method, params: params))
-            let holdT = (method == "turn/start" && holdTurnStart)
-            let holdS = (method == "thread/settings/update" && holdSettings)
-            let nameParam = (params["name"] as? String) ?? ""
-            let holdR = (method == "thread/name/set" && nameParam != "New chat" && holdFirstRename)
-            if holdR { holdFirstRename = false }
-            return (holdT, holdS, holdR)
-        }
-
-        if shouldHoldSettings {
-            let p: CodexPayload = try await withCheckedThrowingContinuation { cont in
-                sync { settingsContinuation = cont }
-            }
-            return p.value
-        }
-        if shouldHoldRename {
-            let p: CodexPayload = try await withCheckedThrowingContinuation { cont in
-                sync { renameContinuation = cont }
-            }
-            return p.value
-        }
-        if shouldHoldTurn {
-            let p: CodexPayload = try await withCheckedThrowingContinuation { cont in
-                sync { turnStartContinuation = cont }
-            }
-            return p.value
-        }
-
-        if method == "model/list" {
-            return [
-                "data": [
-                    [
-                        "id": "gpt-6-luna",
-                        "model": "gpt-6-luna",
-                        "displayName": "GPT-6 Luna",
-                        "hidden": false,
-                        "supportedReasoningEfforts": [["reasoningEffort": "low"]],
-                    ],
-                ],
-            ]
-        }
-        if method == "thread/read" {
-            beforeThreadRead?()
-            return try readResult.get().value
-        }
-        if method == "thread/resume" {
-            return try resumeResult.get().value
-        }
-        if method == "thread/start" {
-            if failThreadStart { throw NSError(domain: "test", code: 500) }
-            if missingThreadId { return ["thread": [:]] }
-            let count = sync { () -> Int in
-                let c = threadCounter
-                threadCounter += 1
-                return c
-            }
-            let id = count == 0 ? "dedicated" : "thread-\(count)"
-            return ["thread": ["id": id], "model": threadStartModel]
-        }
-        if method == "turn/interrupt" {
-            beforeTurnInterrupt?()
-            if let turnInterruptError { throw turnInterruptError }
-        }
-        if method == "turn/start" {
-            if let turnStartError { throw turnStartError }
-            if (params["threadId"] as? String)?.hasPrefix("openrouter-") == true {
-                throw NSError(domain: "test", code: -32600, userInfo: [NSLocalizedDescriptionKey: "invalid thread id: expected UUID"])
-            }
-            return ["turn": ["id": "turn-1"]]
-        }
-        return [:]
-    }
-}
-
 private func sseStream(_ events: [[String: Any]]) -> OpenRouterHTTPResponse {
     let lines = AsyncThrowingStream<String, Error> { continuation in
         for event in events {
@@ -183,13 +24,11 @@ func newChatClearsTheConversationAndKeepsTheSelectedModel(modelIndex: Int) async
     let stateURL = dir.appendingPathComponent("state.json")
     let configURL = dir.appendingPathComponent("openrouter.json")
     try OpenRouterClient.saveConfig(key: "test-or-key", to: configURL)
-    try StateStore.save(threadId: "previous-thread", model: OpenRouterClient.defaultModels[0].model, to: stateURL, messages: [
+    try StateStore.save(model: OpenRouterClient.defaultModels[0].model, to: stateURL, messages: [
         ChatMessage(id: "previous-user", role: "user", text: "Previous conversation."),
     ])
     let options = ChatClientOptions(openRouterConfigURL: configURL, stateURL: stateURL, env: [:])
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     _ = try await client.connect()
     let selected = try await client.selectModel(selectedModel)
     #expect(!selected.messages.isEmpty)
@@ -199,48 +38,43 @@ func newChatClearsTheConversationAndKeepsTheSelectedModel(modelIndex: Int) async
     #expect(ready.model == selectedModel)
     await client.close()
 
-    let reopenRPC = FakeCodexTransport()
-    reopenRPC.failStart = true
-    let reopened = ChatClient(rpc: reopenRPC, options: options)
+    let reopened = ChatClient(options: options)
     let restored = try await reopened.connect()
     #expect(restored.messages.isEmpty)
     #expect(restored.model == selectedModel)
     await reopened.close()
 }
 
-@Test func detachedConversationCanSelectModelsAndContinueOnOpenRouter() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-detached-" + UUID().uuidString)
+@Test func conversationContinuesAcrossModelSwitchesAndRestartsOnOpenRouter() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-continue-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let stateURL = dir.appendingPathComponent("state.json")
     let configURL = dir.appendingPathComponent("openrouter.json")
-    let routerModel = "deepseek/deepseek-v4.1-flash"
+    let firstModel = OpenRouterClient.defaultModels[0].model
+    let secondModel = OpenRouterClient.defaultModels[1].model
     try OpenRouterClient.saveConfig(key: "test-or-key", to: configURL)
     let history = [
         ChatMessage(id: "saved-user", role: "user", text: "Remember orchard."),
         ChatMessage(id: "saved-reply", role: "assistant", text: "Orchard remembered."),
     ]
-    try StateStore.save(threadId: "original-thread", model: routerModel, to: stateURL, messages: history, codexSyncedCount: 2)
+    try StateStore.save(model: firstModel, to: stateURL, messages: history)
     let fetch: OpenRouterFetch = { request in
         let data = try #require(request.httpBody)
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let messages = try #require(body["messages"] as? [[String: Any]])
-        #expect(body["model"] as? String == routerModel)
+        #expect(body["model"] as? String == secondModel)
         #expect(messages.filter { $0["role"] as? String != "system" }.compactMap { $0["content"] as? String } == [
             "Remember orchard.", "Orchard remembered.", "What did I ask you to remember?",
         ])
         return sseStream([["choices": [["delta": ["content": "Orchard."]]]]])
     }
     let options = ChatClientOptions(openRouterFetch: fetch, openRouterConfigURL: configURL, stateURL: stateURL, env: [:])
-    let rpc = FakeCodexTransport()
-    rpc.resumeResult = .failure(NSError(domain: "SpeedChat.Codex", code: -2))
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     let ready = try await client.connect()
     #expect(ready.messages == history)
-    let openAI = try await client.selectModel("gpt-6-luna")
-    #expect(openAI.model == "gpt-6-luna")
-    let openRouter = try await client.selectModel(routerModel)
-    #expect(openRouter.model == routerModel)
-    #expect(openRouter.messages == history)
+    let switched = try await client.selectModel(secondModel)
+    #expect(switched.model == secondModel)
+    #expect(switched.messages == history)
 
     let (done, completion) = AsyncStream<Bool>.makeStream()
     client.onDone = { completion.yield(true) }
@@ -250,27 +84,11 @@ func newChatClearsTheConversationAndKeepsTheSelectedModel(modelIndex: Int) async
     #expect(await responses.next() == true)
     await client.close()
 
-    let unavailable = FakeCodexTransport()
-    unavailable.failStart = true
-    let reopened = ChatClient(rpc: unavailable, options: options)
+    let reopened = ChatClient(options: options)
     let restored = try await reopened.connect()
     #expect(restored.messages.prefix(2).elementsEqual(history))
     #expect(restored.messages.dropFirst(2).map(\.text) == ["What did I ask you to remember?", "Orchard."])
     await reopened.close()
-}
-
-@Test func chooserIncludesOnlyVisibleModelsSupportingLowEffortAndPrefersLuna() {
-    let raw: [[String: Any]] = [
-        ["id": "gpt-6-sol", "model": "gpt-6-sol", "displayName": "Sol", "hidden": false, "supportedReasoningEfforts": [["reasoningEffort": "low"]]],
-        ["id": "gpt-6-luna", "model": "gpt-6-luna", "displayName": "Luna", "hidden": false, "supportedReasoningEfforts": [["reasoningEffort": "low"]]],
-        ["id": "hidden", "model": "hidden", "displayName": "Hidden", "hidden": true, "supportedReasoningEfforts": [["reasoningEffort": "low"]]],
-        ["id": "med", "model": "med", "displayName": "Med", "hidden": false, "supportedReasoningEfforts": [["reasoningEffort": "medium"]]],
-    ]
-    let models = ChatClient.availableModels(from: raw)
-    #expect(models.map(\.model) == ["gpt-6-sol", "gpt-6-luna"])
-    #expect(ChatClient.defaultModel(from: models) == "gpt-6-luna")
-    let fallback = ChatClient.availableModels(from: [raw[0]])
-    #expect(ChatClient.defaultModel(from: fallback) == "gpt-6-sol")
 }
 
 @Test func defaultOpenRouterLineupAndModelParsing() throws {
@@ -283,16 +101,15 @@ func newChatClearsTheConversationAndKeepsTheSelectedModel(modelIndex: Int) async
         "google/gemma-4-26b-a4b-it",
         "deepseek/deepseek-v4-pro-0813",
     ])
-    #expect(OpenRouterClient.defaultModels.allSatisfy { $0.provider == "openrouter" })
 
     let parsed = OpenRouterClient.parseModels("deepseek/deepseek-v4.1-flash | DeepSeek Flash\nqwen/qwen3.8-flash\ndeepseek/deepseek-v4.1-flash | Duplicate")
     #expect(parsed == [
-        ChatModel(model: "deepseek/deepseek-v4.1-flash", displayName: "DeepSeek Flash", provider: "openrouter"),
-        ChatModel(model: "qwen/qwen3.8-flash", displayName: "Qwen 3.8 Flash", provider: "openrouter"),
+        ChatModel(model: "deepseek/deepseek-v4.1-flash", displayName: "DeepSeek Flash"),
+        ChatModel(model: "qwen/qwen3.8-flash", displayName: "Qwen 3.8 Flash"),
     ])
 }
 
-@Test func unifiedCatalogStreamsOpenRouterWithWebSearchAndSyncsToCodex() async throws {
+@Test func openRouterStreamsWithWebSearchAndCitations() async throws {
     let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-or-client-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: stateDir) }
     let cfgURL = stateDir.appendingPathComponent("openrouter.json")
@@ -347,16 +164,13 @@ func newChatClearsTheConversationAndKeepsTheSelectedModel(modelIndex: Int) async
         ])
     }
 
-    let rpc = FakeCodexTransport()
     let client = ChatClient(
-        rpc: rpc,
         options: ChatClientOptions(openRouterFetch: fakeFetch, openRouterConfigURL: cfgURL, stateURL: stateURL, env: ["SPEEDCHAT_STATE_DIR": stateDir.path])
     )
     let ready = try await client.connect()
-    #expect(ready.models.contains(where: { $0.model == "gpt-6-luna" && $0.provider == "openai" }))
-    #expect(ready.models.contains(where: { $0.model == "deepseek/deepseek-v4.1-flash" && $0.provider == "openrouter" }))
-
-    _ = try await client.selectModel("deepseek/deepseek-v4.1-flash")
+    #expect(ready.openRouterConfigured)
+    #expect(ready.models == OpenRouterClient.defaultModels)
+    #expect(ready.model == "deepseek/deepseek-v4.1-flash")
 
     final class TurnBox: @unchecked Sendable {
         var searched = false
@@ -378,214 +192,95 @@ func newChatClearsTheConversationAndKeepsTheSelectedModel(modelIndex: Int) async
     #expect(box.messages.last?.contains("It is sunny in Fresno.") == true)
     #expect(box.messages.last?.contains("[Fresno Forecast](https://weather.example.com/fresno)") == true)
 
-    _ = try await client.selectModel("gpt-6-luna")
-    try await client.send("Summarize that forecast")
-    let turnStart = rpc.calls.first(where: { $0.method == "turn/start" })
-    let inputList = turnStart?.params["input"] as? [[String: Any]]
-    let sentInput = (inputList?.first?["text"] as? String) ?? ""
-    #expect(sentInput.contains("Earlier turns in this conversation"))
-    #expect(sentInput.contains("It is sunny in Fresno."))
-
     await client.close()
 }
 
-@Test func openRouterWorksStandaloneWhenCodexIsUnavailable() async throws {
-    let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-or-standalone-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: stateDir) }
-    let cfgURL = stateDir.appendingPathComponent("openrouter.json")
-    let stateURL = stateDir.appendingPathComponent("state.json")
-    try OpenRouterClient.saveConfig(key: "test-or-key", to: cfgURL)
+@Test func clientStartsUnconfiguredWithoutApiKeyAndTransitionsToReadyOnReload() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("or-unconfigured-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cfgURL = dir.appendingPathComponent("openrouter.json")
+    let stateURL = dir.appendingPathComponent("state.json")
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
     let fakeFetch: OpenRouterFetch = { _ in
-        sseStream([["choices": [["delta": ["content": "Hello from Kimi!"]]]]])
+        sseStream([["choices": [["delta": ["content": "Ready after reload!"]]]]])
     }
     let client = ChatClient(
-        rpc: rpc,
-        options: ChatClientOptions(openRouterFetch: fakeFetch, openRouterConfigURL: cfgURL, stateURL: stateURL, env: ["SPEEDCHAT_STATE_DIR": stateDir.path])
+        options: ChatClientOptions(openRouterFetch: fakeFetch, openRouterConfigURL: cfgURL, stateURL: stateURL, env: [:])
     )
-    let ready = try await client.connect()
-    #expect(ready.threadId.hasPrefix("openrouter-"))
-    #expect(ready.model == "deepseek/deepseek-v4.1-flash")
+    let initial = try await client.connect()
+    #expect(!initial.openRouterConfigured)
+    #expect(initial.models.isEmpty)
+    #expect(initial.model.isEmpty)
+    #expect(initial.messages.isEmpty)
+
+    await #expect(throws: Error.self) { try await client.send("Hi") }
+
+    try OpenRouterClient.saveConfig(key: "test-or-key", to: cfgURL)
+    let reloaded = await client.reloadOpenRouter()
+    #expect(reloaded.openRouterConfigured)
+    #expect(reloaded.models == OpenRouterClient.defaultModels)
+    #expect(reloaded.model == OpenRouterClient.defaultModels[0].model)
 
     let (doneStream, doneCont) = AsyncStream<String>.makeStream()
     client.onMessage = { _, text in doneCont.yield(text) }
     try await client.send("Hi")
     var reply = ""
     for await msg in doneStream { reply = msg; break }
-    #expect(reply == "Hello from Kimi!")
+    #expect(reply == "Ready after reload!")
     await client.close()
 }
 
-@Test func clientLifecycleTitleNamingBusyGatingInterruptAndToolBlocking() async throws {
-    let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-client-lifecycle-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: stateDir) }
-    let stateURL = stateDir.appendingPathComponent("state.json")
-    let cfgURL = stateDir.appendingPathComponent("openrouter.json")
-
-    let rpc = FakeCodexTransport()
-    let client = ChatClient(
-        rpc: rpc,
-        options: ChatClientOptions(openRouterConfigURL: cfgURL, stateURL: stateURL, env: ["SPEEDCHAT_STATE_DIR": stateDir.path])
-    )
-    _ = try await client.connect()
-
-    // Check thread/start policy
-    let startCall = rpc.calls.first(where: { $0.method == "thread/start" })!
-    #expect((startCall.params["config"] as? [String: String])?["web_search"] == "live")
-    #expect(startCall.params["sandbox"] as? String == "read-only")
-    #expect(startCall.params["approvalPolicy"] as? String == "never")
-
-    // Hold turn/start to test busy gating and early interrupt
-    rpc.holdTurnStart = true
-    let sendTask = Task {
-        try await client.send("Can you help me plan a weekend trip to Yosemite?")
-    }
-    for _ in 0..<50 {
-        if client.busy { break }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    await #expect(throws: Error.self) { try await client.send("duplicate") }
-    await #expect(throws: Error.self) { _ = try await client.newChat() }
-
-    await client.interrupt()
-    rpc.releaseTurnStart(turnId: "t1")
-    try await sendTask.value
-
-    // First message title derived and early interrupt delivered
-    let renameCalls = rpc.calls.filter { $0.method == "thread/name/set" && ($0.params["name"] as? String) != "New chat" }
-    #expect(renameCalls.last?.params["name"] as? String == "Plan a weekend trip to Yosemite")
-    #expect(rpc.calls.contains(where: { $0.method == "turn/interrupt" }))
-    let started = try #require(rpc.calls.first { $0.method == "turn/start" })
-    let sentId = try #require(started.params["clientUserMessageId"] as? String)
-    let sentInput = try #require(started.params["input"] as? [[String: Any]])
-    rpc.onNotification?(CodexNotification(method: "item/started", params: [
-        "threadId": "dedicated", "turnId": "t1",
-        "item": ["id": "recorded-prompt", "type": "userMessage", "clientId": sentId, "content": sentInput],
-    ]))
-
-    // Foreign and late events ignored; reroutes update active model; unknown tools & image tools handled
-    final class EventCollector: @unchecked Sendable {
-        var models = [String]()
-        var deltas = [String]()
-        var errors = [String]()
-        var messages = [String]()
-    }
-    let collector = EventCollector()
-    client.onModel = { collector.models.append($0) }
-    client.onDelta = { d, _ in collector.deltas.append(d) }
-    client.onError = { collector.errors.append($0.localizedDescription) }
-    client.onMessage = { _, text in collector.messages.append(text) }
-
-    rpc.onNotification?(CodexNotification(method: "item/agentMessage/delta", params: ["threadId": "other", "delta": "foreign"]))
-    rpc.onNotification?(CodexNotification(method: "item/agentMessage/delta", params: ["threadId": "dedicated", "turnId": "old", "delta": "old"]))
-    #expect(collector.deltas.isEmpty)
-
-    rpc.onNotification?(CodexNotification(method: "model/rerouted", params: ["threadId": "dedicated", "turnId": "t1", "toModel": "gpt-6-sol"]))
-    #expect(collector.models.last == "gpt-6-sol")
-
-    // Blocked tool item
-    rpc.onNotification?(CodexNotification(method: "item/started", params: [
-        "threadId": "dedicated",
-        "turnId": "t1",
-        "item": ["id": "bad", "type": "browserControl"],
-    ]))
-    #expect(collector.errors.last?.contains("Blocked") == true)
-    rpc.onNotification?(CodexNotification(method: "turn/completed", params: [
-        "threadId": "dedicated",
-        "turnId": "t1",
-        "turn": ["status": "interrupted"],
-    ]))
-
-    // Image tool attempt produces plain-text explanation without raising turn error
-    try await client.send("make an image")
-    rpc.onNotification?(CodexNotification(method: "item/started", params: [
-        "threadId": "dedicated",
-        "turnId": "turn-1",
-        "item": ["id": "img", "type": "mcpToolCall", "arguments": ["code": "nodeRepl.emitImage(buf)"]],
-    ]))
-    #expect(collector.messages.last?.contains("text-only") == true)
-
-    await client.close()
-}
-
-@Test func inFlightTitleNamingAndModelUpdateLocking() async throws {
-    let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("mac-client-locks-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: stateDir) }
-    let stateURL = stateDir.appendingPathComponent("state.json")
-    let cfgURL = stateDir.appendingPathComponent("openrouter.json")
-
-    let rpc = FakeCodexTransport()
-    let client = ChatClient(
-        rpc: rpc,
-        options: ChatClientOptions(openRouterConfigURL: cfgURL, stateURL: stateURL, env: ["SPEEDCHAT_STATE_DIR": stateDir.path])
-    )
-    _ = try await client.connect()
-
-    // 1. Model update locks send and newChat until acknowledgement
-    rpc.holdSettings = true
-    let selectTask = Task {
-        try await client.selectModel("gpt-6-luna")
-    }
-    for _ in 0..<50 {
-        if client.busy { break }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    await #expect(throws: Error.self) { try await client.send("race") }
-    await #expect(throws: Error.self) { _ = try await client.newChat() }
-    rpc.releaseSettings()
-    _ = try await selectTask.value
-
-    // 2. In-flight title naming for an earlier thread does not suppress naming after newChat
-    rpc.holdFirstRename = true
-    let firstSend = Task {
-        try await client.send("First thread topic")
-    }
-    for _ in 0..<50 {
-        if rpc.calls.contains(where: { $0.method == "turn/start" }) { break }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    rpc.onNotification?(CodexNotification(method: "turn/completed", params: [
-        "threadId": "dedicated",
-        "turnId": "turn-1",
-        "turn": ["status": "completed"],
-    ]))
-    _ = try await client.newChat()
-    rpc.releaseRename()
-    try await firstSend.value
-
-    try await client.send("Second thread topic")
-    let renames = rpc.calls.filter { $0.method == "thread/name/set" && ($0.params["name"] as? String) != "New chat" }
-    #expect(renames.map { "\($0.params["threadId"] ?? ""):\($0.params["name"] ?? "")" } == [
-        "dedicated:First thread topic",
-        "thread-1:Second thread topic",
-    ])
-
-    await client.close()
-}
-
-@Test func savedConversationReopensWithoutAnAvailableProvider() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+@Test func savedConversationReopensWhileUnconfiguredAndRemainsReadable() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("or-unconfigured-saved-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let stateURL = dir.appendingPathComponent("state.json")
     let options = ChatClientOptions(
         openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:]
     )
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let emptyClient = ChatClient(rpc: rpc, options: options)
-    await #expect(throws: (any Error).self) { _ = try await emptyClient.connect() }
-    await emptyClient.close()
-
     let messages = [ChatMessage(id: "saved-reply", role: "assistant", text: "You can visit after noon.")]
-    try StateStore.save(threadId: "original-thread", model: "anthropic/claude-sonnet-4.6", to: stateURL, messages: messages)
-    let client = ChatClient(rpc: rpc, options: options)
+    try StateStore.save(model: "anthropic/claude-sonnet-4.6", to: stateURL, messages: messages)
+
+    let client = ChatClient(options: options)
     let saved = try await client.connect()
+    #expect(!saved.openRouterConfigured)
     #expect(saved.messages == messages)
     #expect(saved.model == "anthropic/claude-sonnet-4.6")
     #expect(saved.models.isEmpty)
-    #expect(saved.offlineReason?.contains("OpenAI sign-in") == true)
-    #expect(rpc.calls.isEmpty)
+    await client.close()
+}
+
+@Test func clientGatesConcurrentSendAndNewChatWhileTurnInFlight() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("or-busy-gating-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cfgURL = dir.appendingPathComponent("openrouter.json")
+    let stateURL = dir.appendingPathComponent("state.json")
+    try OpenRouterClient.saveConfig(key: "test-or-key", to: cfgURL)
+
+    let (lines, sink) = AsyncThrowingStream<String, Error>.makeStream()
+    let (started, startedSink) = AsyncStream<Void>.makeStream()
+    let fetch: OpenRouterFetch = { _ in
+        startedSink.yield()
+        return OpenRouterHTTPResponse(statusCode: 200, lines: lines)
+    }
+    let client = ChatClient(
+        options: ChatClientOptions(openRouterFetch: fetch, openRouterConfigURL: cfgURL, stateURL: stateURL, env: [:])
+    )
+    _ = try await client.connect()
+
+    let (done, doneSink) = AsyncStream<Void>.makeStream()
+    client.onDone = { doneSink.yield() }
+    try await client.send("First prompt")
+    for await _ in started { break }
+    #expect(client.busy)
+
+    await #expect(throws: Error.self) { try await client.send("duplicate") }
+    await #expect(throws: Error.self) { _ = try await client.newChat() }
+    await #expect(throws: Error.self) { _ = try await client.selectModel(OpenRouterClient.defaultModels[1].model) }
+
+    sink.yield(#"data: {"choices":[{"delta":{"content":"Done."}}]}"#)
+    sink.yield("data: [DONE]")
+    sink.finish()
+    for await _ in done { break }
+    #expect(!client.busy)
     await client.close()
 }

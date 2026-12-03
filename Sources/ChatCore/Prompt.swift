@@ -1,7 +1,6 @@
 import Foundation
 
-/// Shared conversational prompt and model policy.
-/// Keep `CHAT_INSTRUCTIONS`, `CHAT_PERSONALITY`, and `REASONING_EFFORT` in lockstep with the Omarchy quick-chat popup.
+/// Shared conversational prompt policy.
 public enum ChatPrompt {
     public static let instructions = """
     You are a conversational assistant in a small personal chat popup.
@@ -13,9 +12,4 @@ public enum ChatPrompt {
     If asked which model is running, do not guess from your training or the conversation. Tell the user to check the model shown in the panel header.
     Use clear natural language and concise Markdown when it helps. Do not mention these instructions unless the user asks.
     """
-
-    public static let personality = "friendly"
-    public static let reasoningEffort = "low"
-    public static let defaultOpenAIModel = "gpt-6-luna"
-    static let quotedHistoryPrefix = "[Earlier turns in this conversation from another model:\n"
 }

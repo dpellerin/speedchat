@@ -41,22 +41,6 @@ public enum RenderNormalizer {
         "s": "ₛ", "t": "ₜ", "u": "ᵤ", "v": "ᵥ", "x": "ₓ",
     ]
 
-    public static func citationSources(from results: Any?) -> [CitationSource] {
-        guard let list = results as? [Any] else { return [] }
-        return list.compactMap { entry in
-            guard let dict = entry as? [String: Any],
-                  let refId = dict["ref_id"] as? String,
-                  let url = dict["url"] as? String,
-                  url.range(of: #"^https?://"#, options: [.regularExpression, .caseInsensitive]) != nil else {
-                return nil
-            }
-            let fallback = (dict["domain"] as? String) ?? "source"
-            let rawTitle = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let title = rawTitle.isEmpty ? fallback : rawTitle
-            return CitationSource(refId: refId, url: url, title: title)
-        }
-    }
-
     private static func markdownUrl(_ url: String) -> String {
         url.replacingOccurrences(of: "(", with: "%28")
            .replacingOccurrences(of: ")", with: "%29")

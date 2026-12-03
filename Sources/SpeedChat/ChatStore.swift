@@ -31,7 +31,6 @@ import ChatCore
  var hiddenAt:Date?
  var idleTimer:Timer?
  var startedAt=Date()
- var codexOverride=""
  var historyRetention:HistoryRetention = .defaultPolicy
  var stateURL:URL?
  var environment:[String:String]=ProcessInfo.processInfo.environment
@@ -59,8 +58,8 @@ import ChatCore
   activeConversationDeletedInHistory=false
   draft="";blankDraft="";followBottom=true
   if session.conversationId != nil || !session.messages.isEmpty {
-   let event=session.phase == .offline
-    ? BridgeEvent(type:"offlineConversation",conversationId:nil,messages:[],models:[],model:session.selectedModel,notice:session.notice,clearedActiveConversation:true)
+   let event=session.phase == .unconfigured
+    ? BridgeEvent(type:"unconfigured",conversationId:nil,messages:[],models:[],model:session.selectedModel,notice:session.notice,clearedActiveConversation:true)
     : BridgeEvent(type:"ready",conversationId:nil,messages:[],models:session.models,model:session.selectedModel,notice:"New chat",clearedActiveConversation:true)
    session.receive(event);changed?()
   }
@@ -69,7 +68,7 @@ import ChatCore
   idleTimer?.invalidate()
   idleTimer=Timer.scheduledTimer(withTimeInterval:15,repeats:true) { [weak self] _ in Task { @MainActor in
    guard let self,let hidden=self.hiddenAt else {return}
-   if self.session.shouldStopIdle(hidden:true,elapsed:Date().timeIntervalSince(hidden)) {self.stop();self.session.offline("Resting · reopen to reconnect")}
+   if self.session.shouldStopIdle(hidden:true,elapsed:Date().timeIntervalSince(hidden)) {self.stop()}
   }}
  }
  func connect() {
@@ -103,7 +102,7 @@ import ChatCore
    now:now,
    historyRetention:historyRetention
   )
-  backend.start(codexOverride:codexOverride,options:options) {event in
+  backend.start(options:options) {event in
    continuation.yield(event)
   }
  }
@@ -122,7 +121,7 @@ import ChatCore
    onHistoryChanged?()
    return
   }
-  if event.type == "ready" || event.type == "offlineConversation" {
+  if event.type == "ready" || event.type == "unconfigured" {
    if event.clearedActiveConversation == true {
     if let oldId=session.conversationId {draftsByConversation.removeValue(forKey:oldId)}
     draft="";blankDraft="";followBottom=true;activeConversationDeletedInHistory=false
@@ -138,7 +137,7 @@ import ChatCore
   if event.type == "done" {
    onHistoryChanged?()
    if shouldFocusComposer() && !showingHistory {focusToken += 1}
-  } else if event.type == "ready" || event.type == "offlineConversation" || event.type == "conversationUpdated" {
+  } else if event.type == "ready" || event.type == "unconfigured" {
    onHistoryChanged?()
   }
  }
@@ -275,7 +274,7 @@ import ChatCore
  ) {
   guard let activeRemoved=try? mutate() else {return}
   if activeRemoved {
-   receive(BridgeEvent(type:"offlineConversation",conversationId:nil,messages:[],models:[],model:session.selectedModel,notice:session.notice,clearedActiveConversation:true))
+   receive(BridgeEvent(type:"unconfigured",conversationId:nil,messages:[],models:[],model:session.selectedModel,notice:session.notice,clearedActiveConversation:true))
   }
   let entries=reloadHistory
    ? ConversationHistory.search(StateStore.loadConversations(stateURL:stateURL,env:environment),query:historyQuery)
@@ -343,7 +342,7 @@ import ChatCore
  }
  func selectModel(_ model:String) {guard session.beginModelChange(model) else {return};command(["type":"selectModel","model":model])}
  func reloadConfig() {
-  if bridge != nil && session.phase != .offline {command(["type":"reloadConfig"])}
+  if bridge != nil {command(["type":"reloadConfig"])}
   else if !fixtureMode {connect()}
  }
  func interrupt() {
@@ -354,14 +353,7 @@ import ChatCore
   command(stop)
  }
  func retry() {
-  if let id=session.beginCodexRetry(resend:false),let executionID=session.executionID {
-   command(["type":"retryCodex","itemId":id,"executionID":executionID.uuidString])
-  } else if session.canRetryOpenRouter {
-   draft=session.lastRequest;send()
-  }
- }
- func resend() {
-  guard let id=session.beginCodexRetry(resend:true),let executionID=session.executionID else {return}
-  command(["type":"resendCodex","itemId":id,"executionID":executionID.uuidString])
+  guard session.canRetry else {return}
+  draft=session.lastRequest;send()
  }
 }

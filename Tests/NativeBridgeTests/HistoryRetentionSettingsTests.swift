@@ -128,7 +128,7 @@ import Testing
     store.connect()
     #expect(backend.startedOptions?.historyRetention == .days90)
 
-    let models = [ChatModel(model: "gpt-6-luna", displayName: "GPT-6 Luna", provider: "openai")]
+    let models = [ChatModel(model: "anthropic/claude-sonnet-4.6", displayName: "Claude Sonnet 4.6")]
     let entryOld = HistoryEntry(id: "conv-old", title: "Old chat", updatedAt: "2026-04-01T10:00:00.000Z", preview: "Old reply", model: "gpt-6-luna", messageCount: 2)
     let entryFresh = HistoryEntry(id: "conv-fresh", title: "Fresh chat", updatedAt: "2026-05-01T10:00:00.000Z", preview: "Fresh reply", model: "gpt-6-luna", messageCount: 2)
 
@@ -190,7 +190,7 @@ import Testing
     let store = ChatStore { backend }
     store.connect()
 
-    let models = [ChatModel(model: "gpt-6-luna", displayName: "GPT-6 Luna", provider: "openai")]
+    let models = [ChatModel(model: "anthropic/claude-sonnet-4.6", displayName: "Claude Sonnet 4.6")]
     backend.emit(BridgeEvent(
         type: "ready",
         conversationId: "conv-fresh",
@@ -247,6 +247,8 @@ import Testing
     defer { try? FileManager.default.removeItem(at: root) }
 
     let stateURL = root.appendingPathComponent("state.json")
+    let configURL = root.appendingPathComponent("openrouter.json")
+    try OpenRouterClient.saveConfig(key: "test-or-key", to: configURL)
     let now = try #require(StateStore.parseTimestamp("2026-05-15T10:00:00.000Z"))
     let expiredConv = SavedConversation(
         id: "conv-expired",
@@ -254,7 +256,6 @@ import Testing
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-expired",
         messages: [ChatMessage(id: "u0", role: "user", text: "Ancient question")]
     )
     let midConv = SavedConversation(
@@ -263,7 +264,6 @@ import Testing
         createdAt: "2026-04-30T10:00:00.000Z",
         updatedAt: "2026-04-30T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-mid",
         messages: [ChatMessage(id: "u1", role: "user", text: "Mid-age question")]
     )
     let freshConv = SavedConversation(
@@ -272,38 +272,11 @@ import Testing
         createdAt: "2026-05-14T10:00:00.000Z",
         updatedAt: "2026-05-14T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-fresh",
         messages: [ChatMessage(id: "u2", role: "user", text: "Fresh question")]
     )
     try StateStore.saveActiveConversation(expiredConv, to: stateURL)
     try StateStore.saveActiveConversation(freshConv, to: stateURL)
     try StateStore.saveActiveConversation(midConv, to: stateURL)
-
-    let rpcLog = root.appendingPathComponent("rpc.log")
-    let codex = root.appendingPathComponent("fake-codex")
-    let script = """
-    #!/usr/bin/env python3
-    import json, sys
-    log_path = \(String(reflecting: rpcLog.path))
-    for raw in sys.stdin:
-        msg = json.loads(raw)
-        if "id" not in msg:
-            continue
-        method, mid = msg["method"], msg["id"]
-        with open(log_path, "a") as f:
-            f.write(method + "\\n")
-        if method == "initialize" or method == "thread/name/set":
-            print(json.dumps({"id": mid, "result": {}}), flush=True)
-        elif method == "model/list":
-            print(json.dumps({"id": mid, "result": {"data": [{"model": "gpt-6-luna", "displayName": "GPT-6 Luna", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]}}), flush=True)
-        elif method == "thread/resume":
-            tid = msg["params"]["threadId"]
-            print(json.dumps({"id": mid, "result": {"thread": {"id": tid, "name": "Resumed", "turns": []}}}), flush=True)
-        elif method == "thread/start":
-            print(json.dumps({"id": mid, "result": {"thread": {"id": "codex-started"}, "model": "gpt-6-luna"}}), flush=True)
-    """
-    try script.write(to: codex, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: codex.path)
 
     let bridge = BridgeProcess()
     let (events, sink) = AsyncStream<BridgeEvent>.makeStream()
@@ -313,8 +286,8 @@ import Testing
     }
     defer { timeout.cancel() }
 
-    bridge.start(codexOverride: codex.path, options: ChatClientOptions(
-        openRouterConfigURL: root.appendingPathComponent("openrouter.json"),
+    bridge.start(options: ChatClientOptions(
+        openRouterConfigURL: configURL,
         stateURL: stateURL,
         env: [:],
         now: { now },
@@ -332,8 +305,7 @@ import Testing
     #expect(afterLaunch.type == "history")
     #expect(afterLaunch.history?.map(\.id) == ["conv-fresh", "conv-mid"])
 
-    // Clear RPC log, then apply 7d retention: active conv-mid (15d old) expires -> emits ready reset + updated history, ZERO Codex RPCs.
-    try "".write(to: rpcLog, atomically: true, encoding: .utf8)
+    // Apply 7d retention: active conv-mid (15d old) expires -> emits ready reset + updated history.
     bridge.send(["type": "applyRetention", "retention": "7d"])
     let resetEvent = try #require(await iter.next())
     #expect(resetEvent.type == "ready")
@@ -345,7 +317,7 @@ import Testing
     #expect(historyAfterShrink.type == "history")
     #expect(historyAfterShrink.history?.map(\.id) == ["conv-fresh"])
 
-    // Open conv-fresh, then clearHistory: resets active + empties History, still ZERO Codex RPCs.
+    // Open conv-fresh, then clearHistory: resets active + empties History.
     bridge.send(["type": "openConversation", "conversationId": "conv-fresh"])
     let openedFresh = try #require(await iter.next())
     #expect(openedFresh.conversationId == "conv-fresh")
@@ -360,9 +332,6 @@ import Testing
     let historyAfterClear = try #require(await iter.next())
     #expect(historyAfterClear.type == "history")
     #expect(historyAfterClear.history == [])
-
-    let rpcsDuringRetentionAndClear = try String(contentsOf: rpcLog, encoding: .utf8)
-    #expect(rpcsDuringRetentionAndClear.isEmpty)
 
     await withCheckedContinuation { cont in
         bridge.close { cont.resume() }

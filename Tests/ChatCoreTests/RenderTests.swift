@@ -3,9 +3,9 @@ import Foundation
 @testable import ChatCore
 
 @Test func citationMetadataResolvesPrivateMarkersToClickableMarkdown() {
-    let sources = RenderNormalizer.citationSources(from: [
-        ["ref_id": "turn0search1", "title": "Apple security releases", "url": "https://support.apple.com/releases"],
-    ])
+    let sources = [
+        CitationSource(refId: "turn0search1", url: "https://support.apple.com/releases", title: "Apple security releases"),
+    ]
     #expect(
         RenderNormalizer.resolveCitations("Current release. \u{E200}cite\u{E202}turn0search1\u{E201}", sources: sources)
         == "Current release. [Apple security releases](https://support.apple.com/releases)"
@@ -13,10 +13,10 @@ import Foundation
 }
 
 @Test func multipleCitationsStayDistinctAndUnresolvedMarkersDisappear() {
-    let sources = RenderNormalizer.citationSources(from: [
-        ["ref_id": "turn0search0", "title": "One", "url": "https://example.com/one"],
-        ["ref_id": "turn0search1", "title": "Two", "url": "https://example.com/two"],
-    ])
+    let sources = [
+        CitationSource(refId: "turn0search0", url: "https://example.com/one", title: "One"),
+        CitationSource(refId: "turn0search1", url: "https://example.com/two", title: "Two"),
+    ]
     #expect(
         RenderNormalizer.resolveCitations("Claim. \u{E200}cite\u{E202}turn0search0\u{E202}turn0search1\u{E201}", sources: sources)
         == "Claim. [1](https://example.com/one) [2](https://example.com/two)"

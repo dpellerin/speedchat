@@ -217,9 +217,7 @@ struct PanelView:View {
    }
  }
  private var header:some View {
-  let openAiModels=store.session.models.filter{!$0.isOpenRouter}
-  let openRouterModels=store.session.models.filter{$0.isOpenRouter}
-  return HStack(spacing:12) {
+  HStack(spacing:12) {
    if store.showingHistory {
     Button {store.closeHistory()} label:{Label("Back",systemImage:"chevron.left").font(.callout)}
      .buttonStyle(.borderless)
@@ -240,23 +238,14 @@ struct PanelView:View {
      .accessibilityIdentifier("speedchat-history-button")
     DragHeader().frame(height:24).frame(minWidth:50,maxWidth:.infinity)
     Menu {
-     if !openAiModels.isEmpty {
-      Section("OpenAI") {
-       ForEach(openAiModels) {model in
-        Button {store.selectModel(model.model)} label:{if model.model == store.session.selectedModel {Label(model.displayName,systemImage:"checkmark")} else {Text(model.displayName)}}
-       }
+     if store.session.models.isEmpty {
+      Button("Configure OpenRouter in Settings…") {settings()}
+     } else {
+      ForEach(store.session.models) {model in
+       Button {store.selectModel(model.model)} label:{if model.model == store.session.selectedModel {Label(model.displayName,systemImage:"checkmark")} else {Text(model.displayName)}}
       }
-     }
-     Section("OpenRouter") {
-      if openRouterModels.isEmpty {
-       Button("Configure OpenRouter in Settings…") {settings()}
-      } else {
-       ForEach(openRouterModels) {model in
-        Button {store.selectModel(model.model)} label:{if model.model == store.session.selectedModel {Label(model.displayName,systemImage:"checkmark")} else {Text(model.displayName)}}
-       }
-       Divider()
-       Button("OpenRouter Settings…") {settings()}
-      }
+      Divider()
+      Button("OpenRouter Settings…") {settings()}
      }
     } label:{Label(modelLabel,systemImage:"sparkle").font(.callout)}.disabled(!store.session.canInteract || store.session.models.isEmpty).help("Select the model for your next message")
    }
@@ -435,9 +424,7 @@ struct PanelView:View {
      }
      .onChange(of:store.session.notice) {showingErrorDetails=false}
    }
-   if store.session.visibleCodexRetry?.action == .resend {Button("Resend",action:store.resend).controlSize(.small)}
-   else if store.session.visibleCodexRetry != nil || store.session.canRetryOpenRouter {Button("Retry",action:store.retry).controlSize(.small)}
-   if store.session.phase == .offline {Button("Reconnect",action:store.connect).controlSize(.small).disabled(store.session.busy)}
+   if store.session.canRetry {Button("Retry",action:store.retry).controlSize(.small)}
   }
  }
  private var composer:some View {
@@ -456,9 +443,9 @@ struct PanelView:View {
   }.font(.system(size:10)).foregroundStyle(.secondary)
  }
  private var modelLabel:String {
-  let active=store.session.activeModel
-  let label=store.session.models.first(where:{$0.model == active})?.displayName ?? active
-  return label.isEmpty ? "Model" : label + (active != store.session.selectedModel ? " · routed" : "")
+  let selected=store.session.selectedModel
+  let label=store.session.models.first(where:{$0.model == selected})?.displayName ?? selected
+  return label.isEmpty ? "Model" : label
  }
 }
 struct DragHeader:NSViewRepresentable {

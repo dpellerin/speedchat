@@ -68,14 +68,12 @@ private func readJSONObject(at url: URL) throws -> [String: Any] {
 
     // 2. Saving a conversation must NOT write any Codex-specific fields to either the conversation file or state.json.
     try StateStore.save(
-        threadId: "should-not-be-written",
         model: "anthropic/claude-sonnet-4.6",
         to: stateURL,
         messages: [
             ChatMessage(id: "u2", role: "user", text: "Fresh OpenRouter turn"),
             ChatMessage(id: "a2", role: "assistant", text: "Saved cleanly."),
         ],
-        codexSyncedCount: 2,
         env: [:]
     )
 
@@ -378,9 +376,7 @@ private func readJSONObject(at url: URL) throws -> [String: Any] {
         env: [:],
         now: { fixtureNow }
     )
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     let ready = try await client.connect()
 
     #expect(ready.conversationId == keepId)

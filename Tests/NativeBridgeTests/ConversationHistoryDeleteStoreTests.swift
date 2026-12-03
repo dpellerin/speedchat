@@ -3,12 +3,14 @@ import Foundation
 import Testing
 @testable import SpeedChat
 
-@Test func bridgeDeletesIndividualSavedConversationsOnlineAndOfflinePreservingSearchQueryWithoutCodexRPCs() async throws {
+@Test func bridgeDeletesIndividualSavedConversationsOnlineAndUnconfiguredPreservingSearchQuery() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("bridge-history-delete-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
 
     let stateURL = root.appendingPathComponent("state.json")
+    let configURL = root.appendingPathComponent("openrouter.json")
+    try OpenRouterClient.saveConfig(key: "test-or-key", to: configURL)
     let fixtureNow = try #require(StateStore.parseTimestamp("2026-05-15T10:00:00.000Z"))
     let convLisbon = SavedConversation(
         id: "conv-lisbon",
@@ -16,7 +18,6 @@ import Testing
         createdAt: "2026-05-12T10:00:00.000Z",
         updatedAt: "2026-05-12T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-lisbon",
         messages: [ChatMessage(id: "m1", role: "user", text: "Ride Tram 28 in Lisbon")]
     )
     let convPorto = SavedConversation(
@@ -25,7 +26,6 @@ import Testing
         createdAt: "2026-05-13T10:00:00.000Z",
         updatedAt: "2026-05-13T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-porto",
         messages: [ChatMessage(id: "m2", role: "user", text: "Vintage tram line in Porto")]
     )
     let convCoffee = SavedConversation(
@@ -34,38 +34,13 @@ import Testing
         createdAt: "2026-05-14T10:00:00.000Z",
         updatedAt: "2026-05-14T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-coffee",
         messages: [ChatMessage(id: "m3", role: "user", text: "Best V60 recipe")]
     )
     try StateStore.saveActiveConversation(convLisbon, to: stateURL)
     try StateStore.saveActiveConversation(convPorto, to: stateURL)
     try StateStore.saveActiveConversation(convCoffee, to: stateURL)
 
-    // 1. Online bridge: delete a non-active search match while query is active, then delete active conversation.
-    let rpcLog = root.appendingPathComponent("rpc.log")
-    let codex = root.appendingPathComponent("fake-codex")
-    let script = """
-    #!/usr/bin/env python3
-    import json, sys
-    log_path = \(String(reflecting: rpcLog.path))
-    for raw in sys.stdin:
-        msg = json.loads(raw)
-        if "id" not in msg:
-            continue
-        method, mid = msg["method"], msg["id"]
-        with open(log_path, "a") as f:
-            f.write(method + "\\n")
-        if method == "initialize" or method == "thread/name/set":
-            print(json.dumps({"id": mid, "result": {}}), flush=True)
-        elif method == "model/list":
-            print(json.dumps({"id": mid, "result": {"data": [{"model": "gpt-6-luna", "displayName": "GPT-6 Luna", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]}}), flush=True)
-        elif method == "thread/resume":
-            tid = msg["params"]["threadId"]
-            print(json.dumps({"id": mid, "result": {"thread": {"id": tid, "name": "Resumed", "turns": []}}}), flush=True)
-    """
-    try script.write(to: codex, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: codex.path)
-
+    // 1. Configured bridge: delete a non-active search match while query is active, then delete active conversation.
     let onlineBridge = BridgeProcess()
     let (onlineEvents, onlineSink) = AsyncStream<BridgeEvent>.makeStream()
     let onlineTimeout = Task {
@@ -74,8 +49,8 @@ import Testing
     }
     defer { onlineTimeout.cancel() }
 
-    onlineBridge.start(codexOverride: codex.path, options: ChatClientOptions(
-        openRouterConfigURL: root.appendingPathComponent("openrouter.json"),
+    onlineBridge.start(options: ChatClientOptions(
+        openRouterConfigURL: configURL,
         stateURL: stateURL,
         env: [:],
         now: { fixtureNow }
@@ -86,8 +61,6 @@ import Testing
     #expect(initialOnline.type == "ready")
     #expect(initialOnline.conversationId == "conv-coffee")
 
-    // Clear RPC log after startup, then delete non-active conv-porto while filtering by "tram".
-    try "".write(to: rpcLog, atomically: true, encoding: .utf8)
     onlineBridge.send(["type": "deleteConversation", "conversationId": "conv-porto", "query": "tram"])
     let filteredAfterDelete = try #require(await onlineIter.next())
     #expect(filteredAfterDelete.type == "history")
@@ -96,7 +69,7 @@ import Testing
     #expect(filteredAfterDelete.history?.map(\.id) == ["conv-lisbon"])
     #expect(StateStore.loadConversation(id: "conv-porto", stateURL: stateURL, env: [:]) == nil)
 
-    // Delete currently active conv-coffee -> emits blank ready reset + updated history, ZERO Codex RPCs.
+    // Delete currently active conv-coffee -> emits blank ready reset + updated history.
     onlineBridge.send(["type": "deleteConversation", "conversationId": "conv-coffee"])
     let resetOnline = try #require(await onlineIter.next())
     #expect(resetOnline.type == "ready")
@@ -109,54 +82,49 @@ import Testing
     #expect(historyAfterActiveDelete.clearedActiveConversation == true)
     #expect(historyAfterActiveDelete.history?.map(\.id) == ["conv-lisbon"])
 
-    let rpcsDuringDelete = try String(contentsOf: rpcLog, encoding: .utf8)
-    #expect(rpcsDuringDelete.isEmpty)
-
     await withCheckedContinuation { cont in
         onlineBridge.close { cont.resume() }
     }
 
-    // 2. Offline bridge: open conv-lisbon as active, then delete it offline -> blank offline state + empty History.
+    // 2. Unconfigured bridge: open conv-lisbon as active, then delete it -> blank unconfigured state + empty History.
     try StateStore.saveActiveConversation(convLisbon, to: stateURL)
-    let failingCodex = root.appendingPathComponent("failing-codex")
-    try "#!/bin/sh\nexit 17\n".write(to: failingCodex, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: failingCodex.path)
+    try OpenRouterClient.saveConfig(key: "", to: configURL)
 
-    let offlineBridge = BridgeProcess()
-    let (offlineEvents, offlineSink) = AsyncStream<BridgeEvent>.makeStream()
-    let offlineTimeout = Task {
+    let unconfiguredBridge = BridgeProcess()
+    let (unconfiguredEvents, unconfiguredSink) = AsyncStream<BridgeEvent>.makeStream()
+    let unconfiguredTimeout = Task {
         try? await Task.sleep(for: .seconds(5))
-        offlineSink.finish()
+        unconfiguredSink.finish()
     }
-    defer { offlineTimeout.cancel() }
+    defer { unconfiguredTimeout.cancel() }
 
-    offlineBridge.start(codexOverride: failingCodex.path, options: ChatClientOptions(
-        openRouterConfigURL: root.appendingPathComponent("openrouter.json"),
+    unconfiguredBridge.start(options: ChatClientOptions(
+        openRouterConfigURL: configURL,
         stateURL: stateURL,
         env: [:],
         now: { fixtureNow }
-    )) { offlineSink.yield($0) }
+    )) { unconfiguredSink.yield($0) }
 
-    var offlineIter = offlineEvents.makeAsyncIterator()
-    let initialOffline = try #require(await offlineIter.next())
-    #expect(initialOffline.type == "offlineConversation")
-    #expect(initialOffline.conversationId == "conv-lisbon")
+    var unconfiguredIter = unconfiguredEvents.makeAsyncIterator()
+    let initialUnconfigured = try #require(await unconfiguredIter.next())
+    #expect(initialUnconfigured.type == "unconfigured")
+    #expect(initialUnconfigured.conversationId == "conv-lisbon")
 
-    offlineBridge.send(["type": "deleteConversation", "conversationId": "conv-lisbon"])
-    let resetOffline = try #require(await offlineIter.next())
-    #expect(resetOffline.type == "offlineConversation")
-    #expect(resetOffline.conversationId == nil)
-    #expect(resetOffline.messages == [])
-    #expect(resetOffline.models == [])
-    #expect(resetOffline.clearedActiveConversation == true)
+    unconfiguredBridge.send(["type": "deleteConversation", "conversationId": "conv-lisbon"])
+    let resetUnconfigured = try #require(await unconfiguredIter.next())
+    #expect(resetUnconfigured.type == "unconfigured")
+    #expect(resetUnconfigured.conversationId == nil)
+    #expect(resetUnconfigured.messages == [])
+    #expect(resetUnconfigured.models == [])
+    #expect(resetUnconfigured.clearedActiveConversation == true)
 
-    let emptyOfflineHistory = try #require(await offlineIter.next())
-    #expect(emptyOfflineHistory.type == "history")
-    #expect(emptyOfflineHistory.history == [])
-    #expect(emptyOfflineHistory.clearedActiveConversation == true)
+    let emptyUnconfiguredHistory = try #require(await unconfiguredIter.next())
+    #expect(emptyUnconfiguredHistory.type == "history")
+    #expect(emptyUnconfiguredHistory.history == [])
+    #expect(emptyUnconfiguredHistory.clearedActiveConversation == true)
 
     await withCheckedContinuation { cont in
-        offlineBridge.close { cont.resume() }
+        unconfiguredBridge.close { cont.resume() }
     }
 }
 
@@ -169,7 +137,7 @@ import Testing
     store.onHistoryChanged = { historyChangedCount += 1 }
 
     store.connect()
-    let models = [ChatModel(model: "gpt-6-luna", displayName: "GPT-6 Luna", provider: "openai")]
+    let models = [ChatModel(model: "anthropic/claude-sonnet-4.6", displayName: "Claude Sonnet 4.6")]
     let entryA = HistoryEntry(id: "conv-a", title: "Lisbon tram plan", updatedAt: "2026-05-14T10:00:00.000Z", preview: "Ride Tram 28.", model: "gpt-6-luna", messageCount: 2)
     let entryB = HistoryEntry(id: "conv-b", title: "Porto tram guide", updatedAt: "2026-05-13T10:00:00.000Z", preview: "Vintage trams.", model: "gpt-6-luna", messageCount: 2)
 
@@ -321,8 +289,7 @@ import Testing
         title: "Offline note",
         createdAt: "2026-05-14T10:00:00.000Z",
         updatedAt: "2026-05-14T10:00:00.000Z",
-        model: "gpt-6-luna",
-        threadId: "codex-offline-only",
+        model: "anthropic/claude-sonnet-4.6",
         messages: [ChatMessage(id: "u1", role: "user", text: "Remember offline note")]
     )
     try StateStore.saveActiveConversation(conv, to: stateURL)
@@ -334,14 +301,14 @@ import Testing
     var historyChangedCount = 0
     store.onHistoryChanged = { historyChangedCount += 1 }
 
-    // Simulate an idle-stopped offline session holding conv-offline-only.
+    // Simulate an unconfigured session holding conv-offline-only.
     store.receive(BridgeEvent(
-        type: "offlineConversation",
+        type: "unconfigured",
         conversationId: conv.id,
         messages: conv.messages,
         models: [],
         model: conv.model,
-        notice: "Resting · reopen to reconnect"
+        notice: ChatSession.unconfiguredNotice
     ))
     store.draft = "Offline unsent draft"
 
@@ -356,7 +323,7 @@ import Testing
     #expect(store.historyEntries.isEmpty)
     #expect(store.session.conversationId == nil)
     #expect(store.session.messages.isEmpty)
-    #expect(store.session.phase == .offline)
+    #expect(store.session.phase == .unconfigured)
     #expect(store.draft.isEmpty)
     #expect(StateStore.loadConversation(id: conv.id, stateURL: stateURL, env: [:]) == nil)
     #expect(historyChangedCount > changedBefore)

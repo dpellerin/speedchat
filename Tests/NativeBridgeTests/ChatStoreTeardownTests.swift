@@ -16,9 +16,9 @@ func reconnectAndQuitWaitForTheOutgoingBackend(quit: Bool) async throws {
     }
     store.connect()
     #expect(created == 1)
-    store.codexOverride = "superseded"
+    store.historyRetention = .days7
     store.connect()
-    store.codexOverride = "latest"
+    store.historyRetention = .days90
     store.connect()
     if quit {
         store.quit { quitReplies += 1 }
@@ -39,7 +39,7 @@ func reconnectAndQuitWaitForTheOutgoingBackend(quit: Bool) async throws {
         #expect(store.bridge == nil)
     } else {
         #expect(created == 2)
-        #expect(replacement.codexOverride == "latest")
+        #expect(replacement.startedRetention == .days90)
         store.stop()
         replacement.finishClosing()
     }
@@ -48,12 +48,12 @@ func reconnectAndQuitWaitForTheOutgoingBackend(quit: Bool) async throws {
 private final class HeldChatBackend: ChatBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var completion: (@Sendable () -> Void)?
-    private var override: String?
+    private var retention: HistoryRetention?
 
-    var codexOverride: String? { lock.withLock { override } }
+    var startedRetention: HistoryRetention? { lock.withLock { retention } }
 
-    func start(codexOverride: String, options: ChatClientOptions, onEvent: @escaping @Sendable (BridgeEvent) -> Void) {
-        lock.withLock { override = codexOverride }
+    func start(options: ChatClientOptions, onEvent: @escaping @Sendable (BridgeEvent) -> Void) {
+        lock.withLock { retention = options.historyRetention }
     }
 
     func send(_ command: [String: String]) {}

@@ -2,8 +2,7 @@ import Foundation
 import Testing
 @testable import ChatCore
 
-@Test(arguments: [false, true])
-func stopBeforeOpenRouterDispatchSettlesAndKeepsSubmission(attachedCodex: Bool) async throws {
+@Test func stopBeforeOpenRouterDispatchSettlesAndKeepsSubmission() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("or-stop-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let configURL = root.appendingPathComponent("openrouter.json")
@@ -17,40 +16,25 @@ func stopBeforeOpenRouterDispatchSettlesAndKeepsSubmission(attachedCodex: Bool) 
         },
         openRouterConfigURL: configURL, stateURL: stateURL, env: [:]
     )
-    let rpc = FakeCodexTransport()
-    rpc.failStart = !attachedCodex
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     let ready = try await client.connect()
-    let model = try #require(ready.models.first { $0.isOpenRouter }?.model)
+    let model = try #require(ready.models.first?.model)
     _ = try await client.selectModel(model)
 
-    let (preparing, signal) = AsyncStream<Void>.makeStream()
-    let proceed = DispatchSemaphore(value: 0)
-    client.onModel = { _ in
-        signal.yield()
-        if proceed.wait(timeout: .now() + .seconds(5)) == .timedOut {
-            Issue.record("Stop did not return during provider startup")
-        }
-    }
     let submitted = ChatMessage(id: "first-submission", role: "user", text: "Keep this for later.")
+    let executionID = UUID()
     try await confirmation("the stopped turn settles once") { done in
         client.onDone = { done() }
-        let sending = Task { try await client.send(submitted.text, userMessageId: submitted.id) }
-        for await _ in preparing { break }
+        try client.acceptSend(submitted.text, userMessageId: submitted.id, executionID: executionID)
         await client.interrupt()
         await client.interrupt()
-        proceed.signal()
-        try await sending.value
+        try await client.startSend(executionID: executionID)
         let remainsBusy = client.busy
         #expect(!remainsBusy)
-        #expect(rpc.calls.filter { $0.method == "turn/interrupt" }.isEmpty)
     }
     await client.close()
 
-    let reopenedRPC = FakeCodexTransport()
-    reopenedRPC.failStart = !attachedCodex
-    reopenedRPC.resumeResult = .success(CodexPayload(["thread": ["id": ready.threadId, "turns": []]]))
-    let reopened = ChatClient(rpc: reopenedRPC, options: options)
+    let reopened = ChatClient(options: options)
     #expect(try await reopened.connect().messages == [submitted])
     await reopened.close()
 }

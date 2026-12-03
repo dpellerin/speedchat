@@ -37,9 +37,7 @@ import Testing
     }
 
     // Day 0: create Conversation 1.
-    let rpc1 = FakeCodexTransport()
-    rpc1.failStart = true
-    let client1 = ChatClient(rpc: rpc1, options: makeOptions())
+    let client1 = ChatClient(options: makeOptions())
     _ = try await client1.connect()
     try await sendHistoryOpenRouterTurn(client: client1, text: "Old topic from day zero", userMessageId: "c1-u1")
     let idOld = try #require(client1.conversationId)
@@ -58,9 +56,7 @@ import Testing
     // Day 31: Conversation 1 is 31 days old (> 30d) even though it was viewed on Day 29!
     // Conversation 2 is 11 days old (<= 30d) and must survive.
     clock.advance(days: 2)
-    let relaunchRPC = FakeCodexTransport()
-    relaunchRPC.failStart = true
-    let relaunched = ChatClient(rpc: relaunchRPC, options: makeOptions(retention: .days30))
+    let relaunched = ChatClient(options: makeOptions(retention: .days30))
     let relaunchReady = try await relaunched.connect()
 
     // Last-active conversation (idOld) expired -> opens a blank New Chat.
@@ -74,9 +70,7 @@ import Testing
 
     // Day 1000 with `.forever`: idRecent still survives and is never pruned.
     clock.advance(days: 969)
-    let foreverRPC = FakeCodexTransport()
-    foreverRPC.failStart = true
-    let foreverClient = ChatClient(rpc: foreverRPC, options: makeOptions(retention: .forever))
+    let foreverClient = ChatClient(options: makeOptions(retention: .forever))
     _ = try await foreverClient.connect()
     #expect(foreverClient.listHistory().map(\.id) == [idRecent])
     await foreverClient.close()
@@ -99,9 +93,7 @@ import Testing
         historyRetention: .forever
     )
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
 
     // Day 0: Conversation A (100 days old by Day 100)
     _ = try await client.connect()
@@ -151,7 +143,7 @@ import Testing
     #expect(resetReady.conversationId == nil)
     #expect(resetReady.messages.isEmpty)
     #expect(resetReady.model == r3.model)
-    #expect(resetReady.offlineReason == nil)
+    #expect(resetReady.openRouterConfigured)
     #expect(client.conversationId == nil)
     #expect(client.listHistory().map(\.id) == [idC])
 
@@ -182,9 +174,7 @@ import Testing
         historyRetention: .days30
     )
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     _ = try await client.connect()
     try await sendHistoryOpenRouterTurn(client: client, text: "First saved chat", userMessageId: "u1")
 
@@ -220,12 +210,12 @@ import Testing
     let clearedReady = try #require(cleared.readyState)
     #expect(clearedReady.conversationId == nil)
     #expect(clearedReady.messages.isEmpty)
-    #expect(clearedReady.offlineReason == nil)
+    #expect(clearedReady.openRouterConfigured)
     #expect(client.conversationId == nil)
     #expect(client.listHistory().isEmpty)
     await client.close()
 
-    // Save one conversation on disk and test Clear All while completely offline.
+    // Save one conversation on disk and test Clear All while unconfigured.
     try OpenRouterClient.saveConfig(key: "", to: configURL)
     let offlineConv = SavedConversation(
         id: "offline-conv-1",
@@ -233,26 +223,23 @@ import Testing
         createdAt: StateStore.formatTimestamp(clock.now()),
         updatedAt: StateStore.formatTimestamp(clock.now()),
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "openrouter-offline-1",
         messages: [ChatMessage(id: "ou1", role: "user", text: "Offline question")]
     )
     try StateStore.saveActiveConversation(offlineConv, to: stateURL)
 
-    let offlineRPC = FakeCodexTransport()
-    offlineRPC.failStart = true
-    let offlineClient = ChatClient(rpc: offlineRPC, options: options)
-    let offlineInitial = try await offlineClient.connect()
-    #expect(offlineInitial.offlineReason != nil)
-    #expect(offlineInitial.conversationId == "offline-conv-1")
+    let unconfiguredClient = ChatClient(options: options)
+    let unconfiguredInitial = try await unconfiguredClient.connect()
+    #expect(!unconfiguredInitial.openRouterConfigured)
+    #expect(unconfiguredInitial.conversationId == "offline-conv-1")
 
-    let offlineCleared = try offlineClient.clearHistory()
-    #expect(offlineCleared.removedCount == 1)
-    #expect(offlineCleared.clearedActiveConversation)
-    let offlineReset = try #require(offlineCleared.readyState)
-    #expect(offlineReset.conversationId == nil)
-    #expect(offlineReset.messages.isEmpty)
-    #expect(offlineReset.offlineReason != nil)
-    #expect(offlineReset.models.isEmpty)
-    #expect(offlineClient.listHistory().isEmpty)
-    await offlineClient.close()
+    let unconfiguredCleared = try unconfiguredClient.clearHistory()
+    #expect(unconfiguredCleared.removedCount == 1)
+    #expect(unconfiguredCleared.clearedActiveConversation)
+    let unconfiguredReset = try #require(unconfiguredCleared.readyState)
+    #expect(unconfiguredReset.conversationId == nil)
+    #expect(unconfiguredReset.messages.isEmpty)
+    #expect(!unconfiguredReset.openRouterConfigured)
+    #expect(unconfiguredReset.models.isEmpty)
+    #expect(unconfiguredClient.listHistory().isEmpty)
+    await unconfiguredClient.close()
 }

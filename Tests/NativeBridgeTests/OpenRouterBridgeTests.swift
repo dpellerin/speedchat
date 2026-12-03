@@ -12,7 +12,7 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
     let stateURL = root.appendingPathComponent("state.json")
     let model = OpenRouterClient.defaultModels[0].model
     try OpenRouterClient.saveConfig(key: "test-key", to: configURL)
-    try StateStore.save(threadId: "openrouter-stop-test", model: model, to: stateURL, messages: [])
+    try StateStore.save(model: model, to: stateURL, messages: [])
 
     let (firstReply, firstSink) = AsyncThrowingStream<String, Error>.makeStream()
     let (nextReply, nextSink) = AsyncThrowingStream<String, Error>.makeStream()
@@ -39,8 +39,6 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
         },
         openRouterConfigURL: configURL, stateURL: stateURL, env: [:]
     )
-    // A missing explicit override prevents a real Codex launch.
-    let codexPath = root.appendingPathComponent("missing-codex").path
     let bridge = BridgeProcess()
     let events = OpenRouterBridgeEvents()
     let timeout = Task {
@@ -48,7 +46,7 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
         cancellationSink.finish()
     }
     defer { timeout.cancel() }
-    bridge.start(codexOverride: codexPath, options: options, onEvent: events.append)
+    bridge.start(options: options, onEvent: events.append)
 
     let store = ChatStore()
     store.fixtureMode = true
@@ -80,7 +78,7 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
     let stoppedMessages = store.session.messages
     #expect(stoppedMessages.map(\.text) == stoppedTexts)
     #expect(store.session.canSend)
-    #expect(!store.session.canRetryOpenRouter)
+    #expect(!store.session.canRetry)
     var cancelled = cancellations.makeAsyncIterator()
     let didCancel = await cancelled.next() != nil
     #expect(didCancel)
@@ -98,7 +96,7 @@ func nativeBridgeStopsOpenRouterAndKeepsThePanelUsable(saveFails: Bool, blankRep
             reopenedSink.finish()
         }
         defer { reopenTimeout.cancel() }
-        reopened.start(codexOverride: codexPath, options: options) { reopenedSink.yield($0) }
+        reopened.start(options: options) { reopenedSink.yield($0) }
         var restored = reopenedEvents.makeAsyncIterator()
         let ready = await restored.next()
         await withCheckedContinuation { continuation in reopened.close { continuation.resume() } }
@@ -182,8 +180,8 @@ private func receive(
     let model = OpenRouterClient.defaultModels[0].model
     try OpenRouterClient.saveConfig(key: "test-key", to: configURL)
     try StateStore.save(
-        threadId: "codex-history", model: model, to: stateURL,
-        messages: [ChatMessage(id: "earlier", role: "user", text: "Earlier prompt")], codexSyncedCount: 1
+        model: model, to: stateURL,
+        messages: [ChatMessage(id: "earlier", role: "user", text: "Earlier prompt")]
     )
 
     let (firstPass, firstSink) = AsyncThrowingStream<String, Error>.makeStream()
@@ -213,10 +211,9 @@ private func receive(
         },
         openRouterConfigURL: configURL, stateURL: stateURL, env: [:]
     )
-    let codexPath = root.appendingPathComponent("missing-codex").path
     let bridge = BridgeProcess()
     let events = OpenRouterBridgeEvents()
-    bridge.start(codexOverride: codexPath, options: options, onEvent: events.append)
+    bridge.start(options: options, onEvent: events.append)
     let panel = ChatStore()
     panel.fixtureMode = true
     _ = try await receive("ready", from: events, in: panel)
@@ -241,7 +238,7 @@ private func receive(
     await withCheckedContinuation { continuation in bridge.close { continuation.resume() } }
     let replacement = BridgeProcess()
     let replacementEvents = OpenRouterBridgeEvents()
-    replacement.start(codexOverride: codexPath, options: options, onEvent: replacementEvents.append)
+    replacement.start(options: options, onEvent: replacementEvents.append)
     let settled = try await receive("ready", from: replacementEvents, in: panel)
     #expect(settled.messages?.map(\.text) == ["Earlier prompt", "First prompt", "Keep this. [queued"])
 
@@ -281,19 +278,15 @@ private actor HeldOpenRouterFetch {
 }
 
 @MainActor
-@Test(arguments: [false, true])
-func nativeStopBeforeProviderStartupKeepsThePromptAndSkipsOpenRouter(attached: Bool) async throws {
+@Test func nativeStopBeforeProviderStartupKeepsThePromptAndSkipsOpenRouter() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("bridge-early-stop-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let configURL = root.appendingPathComponent("openrouter.json")
     let stateURL = root.appendingPathComponent("state.json")
     let model = OpenRouterClient.defaultModels[0].model
-    let threadID = attached ? "codex-history" : "openrouter-history"
     let earlier = ChatMessage(id: "earlier", role: "user", text: "Earlier prompt")
     try OpenRouterClient.saveConfig(key: "test-key", to: configURL)
-    try StateStore.save(threadId: threadID, model: model, to: stateURL, messages: [earlier],
-                        codexSyncedCount: attached ? 1 : 0)
-    let codexPath = attached ? try writeBridgeCodexFixture(in: root) : root.appendingPathComponent("missing-codex").path
+    try StateStore.save(model: model, to: stateURL, messages: [earlier])
     let options = ChatClientOptions(
         openRouterFetch: { request in
             let body = try #require(request.httpBody)
@@ -319,10 +312,10 @@ func nativeStopBeforeProviderStartupKeepsThePromptAndSkipsOpenRouter(attached: B
     let events = OpenRouterBridgeEvents()
     let store = ChatStore()
     store.bridge = bridge
-    bridge.start(codexOverride: codexPath, options: options, onEvent: events.append)
+    bridge.start(options: options, onEvent: events.append)
     let ready = try await receive("ready", from: events, in: store)
     #expect(ready.model == model)
-    #expect(ready.models?.contains { $0.provider == "openai" } == attached)
+    #expect(ready.models == OpenRouterClient.defaultModels)
 
     store.draft = "Stop this prompt"
     store.send()

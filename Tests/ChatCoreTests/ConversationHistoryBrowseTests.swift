@@ -12,8 +12,8 @@ import Testing
     try OpenRouterClient.saveConfig(
         key: "sk-or-test",
         models: [
-            ChatModel(model: regularModel, displayName: "Regular Test", provider: "openrouter"),
-            ChatModel(model: beamModel, displayName: "Beam Test", provider: "openrouter"),
+            ChatModel(model: regularModel, displayName: "Regular Test"),
+            ChatModel(model: beamModel, displayName: "Beam Test"),
         ],
         to: configURL
     )
@@ -37,9 +37,7 @@ import Testing
         now: { clock.now() }
     )
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     let firstReady = try await client.connect()
     try await sendHistoryOpenRouterTurn(client: client, text: "Please compare espresso grinders", userMessageId: "c1-u1")
     let id1 = try #require(client.conversationId)
@@ -79,8 +77,8 @@ import Testing
     try OpenRouterClient.saveConfig(
         key: "sk-or-test",
         models: [
-            ChatModel(model: routerA, displayName: "Alpha", provider: "openrouter"),
-            ChatModel(model: routerB, displayName: "Beta", provider: "openrouter"),
+            ChatModel(model: routerA, displayName: "Alpha"),
+            ChatModel(model: routerB, displayName: "Beta"),
         ],
         to: configURL
     )
@@ -94,9 +92,7 @@ import Testing
         now: { clock.now() }
     )
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     let firstReady = try await client.connect()
     try await sendHistoryOpenRouterTurn(client: client, text: "First router question", userMessageId: "c1-u1")
     let id1 = try #require(client.conversationId)
@@ -114,7 +110,7 @@ import Testing
     #expect(opened1.conversationId == id1)
     #expect(opened1.messages.map(\.text) == ["First router question", "Router reply."])
     #expect(opened1.model == firstReady.model)
-    #expect(opened1.offlineReason == nil)
+    #expect(opened1.openRouterConfigured)
 
     let afterOpenHistory = client.listHistory()
     #expect(afterOpenHistory.map(\.id) == [id2, id1])
@@ -124,7 +120,7 @@ import Testing
     // unavailable saved model falls back to the currently selected valid model.
     try OpenRouterClient.saveConfig(
         key: "sk-or-test",
-        models: [ChatModel(model: routerB, displayName: "Beta", provider: "openrouter")],
+        models: [ChatModel(model: routerB, displayName: "Beta")],
         to: configURL
     )
     _ = await client.reloadOpenRouter()
@@ -159,9 +155,7 @@ import Testing
         now: { clock.now() }
     )
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     _ = try await client.connect()
     try await sendHistoryOpenRouterTurn(client: client, text: "First saved prompt", userMessageId: "c1-u1")
     let id1 = try #require(client.conversationId)
@@ -191,19 +185,17 @@ import Testing
     for await _ in done { break }
     await client.close()
 
-    // Offline browsing and opening works locally without Codex or OpenRouter.
+    // Unconfigured browsing and opening works locally without an OpenRouter key.
     try OpenRouterClient.saveConfig(key: "", to: configURL)
-    let offlineRPC = FakeCodexTransport()
-    offlineRPC.failStart = true
-    let offlineClient = ChatClient(rpc: offlineRPC, options: options)
-    let offlineInitial = try await offlineClient.connect()
-    #expect(offlineInitial.offlineReason != nil)
-    #expect(offlineClient.listHistory().map(\.id) == [id2, id1])
+    let unconfiguredClient = ChatClient(options: options)
+    let unconfiguredInitial = try await unconfiguredClient.connect()
+    #expect(!unconfiguredInitial.openRouterConfigured)
+    #expect(unconfiguredClient.listHistory().map(\.id) == [id2, id1])
 
-    let offlineOpened1 = try offlineClient.openConversation(id: id1)
-    #expect(offlineOpened1.conversationId == id1)
-    #expect(offlineOpened1.messages.map(\.text) == ["First saved prompt", "All good."])
-    #expect(offlineOpened1.offlineReason != nil)
-    #expect(offlineOpened1.models.isEmpty)
-    await offlineClient.close()
+    let unconfiguredOpened1 = try unconfiguredClient.openConversation(id: id1)
+    #expect(unconfiguredOpened1.conversationId == id1)
+    #expect(unconfiguredOpened1.messages.map(\.text) == ["First saved prompt", "All good."])
+    #expect(!unconfiguredOpened1.openRouterConfigured)
+    #expect(unconfiguredOpened1.models.isEmpty)
+    await unconfiguredClient.close()
 }

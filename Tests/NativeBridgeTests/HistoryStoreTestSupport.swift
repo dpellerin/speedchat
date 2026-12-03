@@ -21,7 +21,7 @@ final class RecordingHistoryBackend: ChatBackend, @unchecked Sendable {
     var commands: [[String: String]] { lock.withLock { recorded } }
     var startedOptions: ChatClientOptions? { lock.withLock { capturedOptions } }
 
-    func start(codexOverride: String, options: ChatClientOptions, onEvent: @escaping @Sendable (BridgeEvent) -> Void) {
+    func start(options: ChatClientOptions, onEvent: @escaping @Sendable (BridgeEvent) -> Void) {
         lock.withLock {
             capturedOptions = options
             sink = onEvent

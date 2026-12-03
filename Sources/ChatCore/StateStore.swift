@@ -6,10 +6,7 @@ public struct SavedConversation: Codable, Equatable, Identifiable, Sendable {
     public var createdAt: String
     public var updatedAt: String
     public var model: String
-    public var threadId: String
     public var messages: [ChatMessage]
-    public var codexSyncedCount: Int
-    var lastCodexSend: CodexSendAttempt?
 
     public init(
         id: String,
@@ -17,46 +14,14 @@ public struct SavedConversation: Codable, Equatable, Identifiable, Sendable {
         createdAt: String,
         updatedAt: String,
         model: String,
-        threadId: String = "",
-        messages: [ChatMessage],
-        codexSyncedCount: Int = 0
+        messages: [ChatMessage]
     ) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.model = model
-        self.threadId = threadId
         self.messages = messages
-        self.codexSyncedCount = codexSyncedCount
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, title, createdAt, updatedAt, model, messages
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let id = try container.decode(String.self, forKey: .id)
-        self.id = id
-        self.title = try container.decode(String.self, forKey: .title)
-        self.createdAt = try container.decode(String.self, forKey: .createdAt)
-        self.updatedAt = try container.decode(String.self, forKey: .updatedAt)
-        self.model = try container.decode(String.self, forKey: .model)
-        self.messages = try container.decode([ChatMessage].self, forKey: .messages)
-        self.threadId = "openrouter-\(id)"
-        self.codexSyncedCount = 0
-        self.lastCodexSend = nil
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(title, forKey: .title)
-        try container.encode(createdAt, forKey: .createdAt)
-        try container.encode(updatedAt, forKey: .updatedAt)
-        try container.encode(model, forKey: .model)
-        try container.encode(messages, forKey: .messages)
     }
 }
 
@@ -68,33 +33,26 @@ public struct PersistedState: Codable, Equatable, Sendable {
     public var conversationId: String?
     public var title: String?
     public var createdAt: String?
-    public var threadId: String
     public var model: String
     public var updatedAt: String
     public var messages: [ChatMessage]?
-    public var codexSyncedCount: Int?
-    var lastCodexSend: CodexSendAttempt?
 
     public init(
         version: Int = Self.currentVersion,
         conversationId: String? = nil,
         title: String? = nil,
         createdAt: String? = nil,
-        threadId: String,
         model: String,
         updatedAt: String,
-        messages: [ChatMessage]? = nil,
-        codexSyncedCount: Int? = nil
+        messages: [ChatMessage]? = nil
     ) {
         self.version = version
         self.conversationId = conversationId
         self.title = title
         self.createdAt = createdAt
-        self.threadId = threadId
         self.model = model
         self.updatedAt = updatedAt
         self.messages = messages
-        self.codexSyncedCount = codexSyncedCount
     }
 }
 
@@ -171,14 +129,6 @@ public enum StateStore {
         }
     }
 
-    private static func decodeLastCodexSend(from raw: [String: Any]) -> CodexSendAttempt? {
-        guard let attempt = raw["lastCodexSend"], JSONSerialization.isValidJSONObject(attempt),
-              let data = try? JSONSerialization.data(withJSONObject: attempt) else {
-            return nil
-        }
-        return try? JSONDecoder().decode(CodexSendAttempt.self, from: data)
-    }
-
     private static func decodeConversation(from url: URL) -> SavedConversation? {
         guard let data = try? Data(contentsOf: url),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -199,26 +149,20 @@ public enum StateStore {
             createdAt: createdAt,
             updatedAt: updatedAt,
             model: model,
-            threadId: "openrouter-\(id)",
-            messages: messages,
-            codexSyncedCount: 0
+            messages: messages
         )
     }
 
     private static func persistedState(from saved: SavedConversation) -> PersistedState {
-        var state = PersistedState(
+        PersistedState(
             version: PersistedState.currentVersion,
             conversationId: saved.id,
             title: saved.title,
             createdAt: saved.createdAt,
-            threadId: saved.threadId,
             model: saved.model,
             updatedAt: saved.updatedAt,
-            messages: saved.messages,
-            codexSyncedCount: saved.codexSyncedCount
+            messages: saved.messages
         )
-        state.lastCodexSend = saved.lastCodexSend
-        return state
     }
 
     private struct StateLocation {
@@ -296,20 +240,13 @@ public enum StateStore {
             }
             let validMessages = StateStore.parseMessages(rawMessages)
             if validMessages.isEmpty {
-                try? saveBlankActiveState(
-                    threadId: "",
-                    model: model,
-                    updatedAt: updatedAt,
-                    needsLegacyHistory: false
-                )
+                try? saveBlankActiveState(model: model, updatedAt: updatedAt)
                 return PersistedState(
                     version: PersistedState.currentVersion,
                     conversationId: nil,
-                    threadId: "",
                     model: model,
                     updatedAt: updatedAt,
-                    messages: [],
-                    codexSyncedCount: 0
+                    messages: []
                 )
             }
             let id = UUID().uuidString.lowercased()
@@ -319,9 +256,7 @@ public enum StateStore {
                 createdAt: updatedAt,
                 updatedAt: updatedAt,
                 model: model,
-                threadId: "openrouter-\(id)",
-                messages: validMessages,
-                codexSyncedCount: 0
+                messages: validMessages
             )
             try? saveActiveConversation(record)
             return StateStore.persistedState(from: record)
@@ -369,7 +304,7 @@ public enum StateStore {
                     || conversationURL(id: activeId).map { !FileManager.default.fileExists(atPath: $0.path) } ?? true
                 if activeMissing {
                     if StateStore.isOpenRouterModel(model) {
-                        try? saveBlankActiveState(threadId: "", model: model, updatedAt: updatedAt, needsLegacyHistory: false)
+                        try? saveBlankActiveState(model: model, updatedAt: updatedAt)
                     } else {
                         try? StateStore.removeFileIfExists(at: stateURL)
                     }
@@ -415,10 +350,8 @@ public enum StateStore {
         func clearActiveStateIfNeeded(_ activeRecord: ActiveStateRecord?, removedActive: Bool, now: Date) throws {
             guard removedActive, let activeRecord else { return }
             try saveBlankActiveState(
-                threadId: "",
                 model: activeRecord.model,
-                updatedAt: StateStore.formatTimestamp(now),
-                needsLegacyHistory: false
+                updatedAt: StateStore.formatTimestamp(now)
             )
         }
 
@@ -523,11 +456,9 @@ public enum StateStore {
                 return PersistedState(
                     version: PersistedState.currentVersion,
                     conversationId: nil,
-                    threadId: "",
                     model: model,
                     updatedAt: updatedAt,
-                    messages: [],
-                    codexSyncedCount: 0
+                    messages: []
                 )
             }
 
@@ -535,11 +466,9 @@ public enum StateStore {
             return PersistedState(
                 version: PersistedState.currentVersion,
                 conversationId: nil,
-                threadId: "",
                 model: model,
                 updatedAt: updatedAt,
-                messages: [],
-                codexSyncedCount: 0
+                messages: []
             )
         }
 
@@ -591,10 +520,8 @@ public enum StateStore {
         }
 
         func saveBlankActiveState(
-            threadId: String,
             model: String,
-            updatedAt: String,
-            needsLegacyHistory: Bool
+            updatedAt: String
         ) throws {
             let activeState = ActiveStateRecord(
                 version: PersistedState.currentVersion,
@@ -740,69 +667,41 @@ public enum StateStore {
     }
 
     static func saveBlankActiveState(
-        threadId: String,
         model: String,
         updatedAt: String,
-        needsLegacyHistory: Bool,
         to target: URL
     ) throws {
         try StateLocation(resolved: target).saveBlankActiveState(
-            threadId: threadId,
             model: model,
-            updatedAt: updatedAt,
-            needsLegacyHistory: needsLegacyHistory
+            updatedAt: updatedAt
         )
     }
 
     public static func save(
-        threadId: String,
         model: String,
         to url: URL? = nil,
         messages: [ChatMessage]? = nil,
-        codexSyncedCount: Int? = nil,
         env: [String: String] = ProcessInfo.processInfo.environment
-    ) throws {
-        try save(threadId: threadId, model: model, to: url, messages: messages,
-                 codexSyncedCount: codexSyncedCount, lastCodexSend: nil, env: env)
-    }
-
-    static func save(
-        threadId: String,
-        model: String,
-        to url: URL?,
-        messages: [ChatMessage]?,
-        codexSyncedCount: Int?,
-        lastCodexSend: CodexSendAttempt?,
-        env: [String: String]
     ) throws {
         let location = StateLocation(stateURL: url, env: env)
         let now = formatTimestamp(Date())
         if let messages, !messages.isEmpty {
             let id = UUID().uuidString.lowercased()
-            var record = SavedConversation(
+            let record = SavedConversation(
                 id: id,
                 title: derivedTitle(from: messages),
                 createdAt: now,
                 updatedAt: now,
                 model: model,
-                threadId: threadId,
-                messages: messages,
-                codexSyncedCount: min(max(codexSyncedCount ?? 0, 0), messages.count)
+                messages: messages
             )
-            record.lastCodexSend = lastCodexSend
             try location.saveActiveConversation(record)
         } else {
             try location.saveBlankActiveState(
-                threadId: threadId,
                 model: model,
-                updatedAt: now,
-                needsLegacyHistory: messages == nil
+                updatedAt: now
             )
         }
-    }
-
-    public static func messagesFromTurns(_ turns: [[String: Any]]) -> [ChatMessage] {
-        CodexHistory(turns: turns).legacyMessages
     }
 
     public static func friendlyError(_ error: Error) -> String {
@@ -811,18 +710,6 @@ public enum StateStore {
     }
 
     public static func friendlyErrorMessage(_ raw: String) -> String {
-        if raw.range(of: #"unauthorized|not logged in|authentication"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            return "OpenAI sign-in is required. Run `codex login` in a regular terminal, then reopen this popup."
-        }
-        if raw.range(of: #"usageLimitExceeded|rate.?limit|quota|usage limit"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            return "Your Codex usage limit has been reached. Try again after the allowance resets."
-        }
-        if raw.range(of: #"ENOENT.*codex|spawn codex ENOENT|codex executable was not found"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            return "Codex is not installed or is not on PATH. Install Codex, then reconnect."
-        }
-        if raw.range(of: #"model.*unavailable"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            return "That model is not available to this account. Choose another model or update Codex."
-        }
         let cleaned = raw.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? "Something went wrong." : cleaned

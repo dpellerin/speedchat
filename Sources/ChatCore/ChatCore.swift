@@ -1,23 +1,5 @@
 import Foundation
 
-public struct JSONLFramer: Sendable {
- private var buffer=Data()
- public init() {}
- public mutating func push(_ chunk: Data) throws -> [String] {
-  buffer.append(chunk)
-  guard buffer.count <= 8 * 1024 * 1024 else { throw FramingError.oversized }
-  var lines=[String]()
-  while let end=buffer.firstIndex(of:10) {
-   let line=buffer[..<end]; buffer.removeSubrange(...end)
-   guard let text=String(data:line,encoding:.utf8) else { throw FramingError.invalidUTF8 }
-   if !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { lines.append(text) }
-  }
-  return lines
- }
- public mutating func finish() throws { if !buffer.isEmpty { throw FramingError.truncated } }
- public enum FramingError: Error { case invalidUTF8, truncated, oversized }
-}
-
 public enum LinkPolicy {
  public static func url(_ raw: String) -> URL? {
   guard !raw.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }),

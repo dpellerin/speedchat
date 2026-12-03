@@ -21,9 +21,7 @@ import Testing
         historyRetention: .days30
     )
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
 
     // Create Conversation A
     _ = try await client.connect()
@@ -83,16 +81,14 @@ import Testing
     #expect(blankReady.conversationId == nil)
     #expect(blankReady.messages.isEmpty)
     #expect(blankReady.model == r2.model)
-    #expect(blankReady.offlineReason == nil)
+    #expect(blankReady.openRouterConfigured)
     #expect(client.conversationId == nil)
     #expect(client.listHistory().isEmpty)
     #expect(StateStore.loadConversation(id: idB, stateURL: stateURL, env: [:]) == nil)
 
     // Relaunching after deleting the active conversation opens a blank New Chat, never resurrecting B.
     await client.close()
-    let relaunchRPC = FakeCodexTransport()
-    relaunchRPC.failStart = true
-    let relaunched = ChatClient(rpc: relaunchRPC, options: options)
+    let relaunched = ChatClient(options: options)
     let relaunchReady = try await relaunched.connect()
     #expect(relaunchReady.conversationId == nil)
     #expect(relaunchReady.messages.isEmpty)
@@ -120,7 +116,6 @@ import Testing
         createdAt: StateStore.formatTimestamp(clock.now().addingTimeInterval(-3600)),
         updatedAt: StateStore.formatTimestamp(clock.now().addingTimeInterval(-3600)),
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "openrouter-offline-older",
         messages: [ChatMessage(id: "o1", role: "user", text: "Older offline question")]
     )
     let active = SavedConversation(
@@ -129,16 +124,12 @@ import Testing
         createdAt: StateStore.formatTimestamp(clock.now().addingTimeInterval(-60)),
         updatedAt: StateStore.formatTimestamp(clock.now().addingTimeInterval(-60)),
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "openrouter-offline-active",
         messages: [ChatMessage(id: "o2", role: "user", text: "Active offline question")]
     )
     try StateStore.saveActiveConversation(older, to: stateURL)
     try StateStore.saveActiveConversation(active, to: stateURL)
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
     let client = ChatClient(
-        rpc: rpc,
         options: ChatClientOptions(
             openRouterConfigURL: configURL,
             stateURL: stateURL,
@@ -149,11 +140,11 @@ import Testing
     )
 
     let initial = try await client.connect()
-    #expect(initial.offlineReason != nil)
+    #expect(!initial.openRouterConfigured)
     #expect(initial.conversationId == "offline-active")
     #expect(client.listHistory().map(\.id) == ["offline-active", "offline-older"])
 
-    // Delete non-active offline conversation.
+    // Delete non-active conversation while unconfigured.
     let delOlder = try client.deleteConversation(id: "offline-older")
     #expect(delOlder.removedCount == 1)
     #expect(!delOlder.clearedActiveConversation)
@@ -161,18 +152,17 @@ import Testing
     #expect(client.conversationId == "offline-active")
     #expect(client.listHistory().map(\.id) == ["offline-active"])
 
-    // Delete active offline conversation (last remaining) -> blank offline state & empty History.
+    // Delete active conversation while unconfigured (last remaining) -> blank unconfigured state & empty History.
     let delActive = try client.deleteConversation(id: "offline-active")
     #expect(delActive.removedCount == 1)
     #expect(delActive.clearedActiveConversation)
-    let blankOffline = try #require(delActive.readyState)
-    #expect(blankOffline.conversationId == nil)
-    #expect(blankOffline.messages.isEmpty)
-    #expect(blankOffline.offlineReason != nil)
-    #expect(blankOffline.models.isEmpty)
+    let blankUnconfigured = try #require(delActive.readyState)
+    #expect(blankUnconfigured.conversationId == nil)
+    #expect(blankUnconfigured.messages.isEmpty)
+    #expect(!blankUnconfigured.openRouterConfigured)
+    #expect(blankUnconfigured.models.isEmpty)
     #expect(client.conversationId == nil)
     #expect(client.listHistory().isEmpty)
-    #expect(rpc.calls.isEmpty)
 
     await client.close()
 }

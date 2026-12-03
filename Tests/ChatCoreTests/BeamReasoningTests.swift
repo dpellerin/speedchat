@@ -58,8 +58,8 @@ private func beamResponse() -> OpenRouterHTTPResponse {
     let configURL = root.appendingPathComponent("openrouter.json")
     let stateURL = root.appendingPathComponent("state.json")
     try OpenRouterClient.saveConfig(key: "test-key", models: [
-        ChatModel(model: "reflection/beam-1.0-501b-a23b", displayName: "Beam", provider: "openrouter"),
-        ChatModel(model: "qwen/qwen3.8-flash", displayName: "Qwen", provider: "openrouter")
+        ChatModel(model: "reflection/beam-1.0-501b-a23b", displayName: "Beam"),
+        ChatModel(model: "qwen/qwen3.8-flash", displayName: "Qwen")
     ], to: configURL)
     final class Recorder: @unchecked Sendable { var visible = "" }
     let recorder = Recorder()
@@ -77,8 +77,7 @@ private func beamResponse() -> OpenRouterHTTPResponse {
         return beamResponse()
     }
     let options = ChatClientOptions(openRouterFetch: fetch, openRouterConfigURL: configURL, stateURL: stateURL, env: ["SPEEDCHAT_STATE_DIR": root.path])
-    let rpc = FakeCodexTransport(); rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     _ = try await client.connect()
     let (done, continuation) = AsyncStream<Void>.makeStream()
     client.onDone = { continuation.yield() }
@@ -91,8 +90,7 @@ private func beamResponse() -> OpenRouterHTTPResponse {
     #expect(saved.messages?.last?.reasoning == "private diagnostic reasoning")
     await client.close()
 
-    let restartRPC = FakeCodexTransport(); restartRPC.failStart = true
-    let restarted = ChatClient(rpc: restartRPC, options: options)
+    let restarted = ChatClient(options: options)
     let ready = try await restarted.connect()
     #expect(ready.messages.last?.reasoning == "private diagnostic reasoning")
     let (restartedDone, restartedContinuation) = AsyncStream<Void>.makeStream()

@@ -23,9 +23,7 @@ private func posixPermissions(at url: URL) throws -> Int {
         stateURL: stateURL,
         env: [:]
     )
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
 
     let initial = try await client.connect()
     #expect(initial.conversationId == nil)
@@ -122,9 +120,7 @@ private func posixPermissions(at url: URL) throws -> Int {
 
         let fixtureNow = try #require(StateStore.parseTimestamp("2026-04-03T10:00:00Z"))
         let options = ChatClientOptions(openRouterConfigURL: configURL, stateURL: stateURL, env: [:], now: { fixtureNow })
-        let rpc = FakeCodexTransport()
-        rpc.failStart = true
-        let client = ChatClient(rpc: rpc, options: options)
+        let client = ChatClient(options: options)
         let ready = try await client.connect()
 
         let migratedId = try #require(ready.conversationId)
@@ -148,9 +144,7 @@ private func posixPermissions(at url: URL) throws -> Int {
         await client.close()
 
         // Reconnecting does not duplicate the migrated conversation and preserves the same local ID.
-        let reopenRPC = FakeCodexTransport()
-        reopenRPC.failStart = true
-        let reopened = ChatClient(rpc: reopenRPC, options: options)
+        let reopened = ChatClient(options: options)
         let secondReady = try await reopened.connect()
         #expect(secondReady.conversationId == migratedId)
         #expect(reopened.savedConversations().map(\.id) == [migratedId])
@@ -178,16 +172,12 @@ private func posixPermissions(at url: URL) throws -> Int {
 
         let fixtureNow = try #require(StateStore.parseTimestamp("2026-04-03T10:00:00Z"))
         let options = ChatClientOptions(openRouterConfigURL: configURL, stateURL: stateURL, env: [:], now: { fixtureNow })
-        let rpc = FakeCodexTransport()
-        rpc.failStart = true
-        let client = ChatClient(rpc: rpc, options: options)
+        let client = ChatClient(options: options)
         let ready = try await client.connect()
 
         #expect(ready.conversationId == nil)
         #expect(ready.messages.isEmpty)
         #expect(ready.model == routerModel)
-        #expect(ready.threadId != "stale-empty-thread")
-        #expect(!rpc.calls.contains { $0.method == "thread/resume" })
         #expect(client.savedConversations().isEmpty)
         #expect(try posixPermissions(at: stateURL) == 0o600)
         await client.close()
@@ -215,9 +205,7 @@ private func posixPermissions(at url: URL) throws -> Int {
         now: { clock.now() }
     )
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     _ = try await client.connect()
     try await sendHistoryOpenRouterTurn(client: client, text: "Initial question", userMessageId: "u1")
     let id = try #require(client.conversationId)
@@ -242,9 +230,7 @@ private func posixPermissions(at url: URL) throws -> Int {
 
     // 3. Reopening/reconnecting must NOT bump updatedAt.
     clock.advance(by: 3600)
-    let reopenRPC = FakeCodexTransport()
-    reopenRPC.failStart = true
-    let reopened = ChatClient(rpc: reopenRPC, options: options)
+    let reopened = ChatClient(options: options)
     let reopenedReady = try await reopened.connect()
     #expect(reopenedReady.conversationId == id)
     #expect(StateStore.loadConversation(id: id, stateURL: stateURL, env: [:])?.updatedAt == t0)
@@ -284,9 +270,7 @@ private func posixPermissions(at url: URL) throws -> Int {
         now: { clock.now() }
     )
 
-    let rpc = FakeCodexTransport()
-    rpc.failStart = true
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     _ = try await client.connect()
     try await sendHistoryOpenRouterTurn(client: client, text: "First topic about sourdough", userMessageId: "c1-u1")
     let id1 = try #require(client.conversationId)
@@ -298,9 +282,7 @@ private func posixPermissions(at url: URL) throws -> Int {
     await client.close()
 
     // 1. Restarting reopens the last-active saved conversation (Conversation 2).
-    let restartRPC = FakeCodexTransport()
-    restartRPC.failStart = true
-    let restarted = ChatClient(rpc: restartRPC, options: options)
+    let restarted = ChatClient(options: options)
     let restoredActive = try await restarted.connect()
     #expect(restoredActive.conversationId == id2)
     #expect(restoredActive.messages.map(\.text) == [
@@ -316,9 +298,7 @@ private func posixPermissions(at url: URL) throws -> Int {
     #expect(blank.messages.isEmpty)
     await restarted.close()
 
-    let afterBlankRPC = FakeCodexTransport()
-    afterBlankRPC.failStart = true
-    let afterBlank = ChatClient(rpc: afterBlankRPC, options: options)
+    let afterBlank = ChatClient(options: options)
     let restoredBlank = try await afterBlank.connect()
     #expect(restoredBlank.conversationId == nil)
     #expect(restoredBlank.messages.isEmpty)
@@ -326,15 +306,13 @@ private func posixPermissions(at url: URL) throws -> Int {
     #expect(afterBlank.savedConversations().map(\.id) == [id2, id1])
     await afterBlank.close()
 
-    // 3. Reconnecting completely offline while left on a blank New Chat still exposes saved conversations locally.
+    // 3. Reconnecting while unconfigured on a blank New Chat still exposes saved conversations locally.
     try OpenRouterClient.saveConfig(key: "", to: configURL)
-    let offlineRPC = FakeCodexTransport()
-    offlineRPC.failStart = true
-    let offlineClient = ChatClient(rpc: offlineRPC, options: options)
-    let offlineReady = try await offlineClient.connect()
-    #expect(offlineReady.conversationId == nil)
-    #expect(offlineReady.messages.isEmpty)
-    #expect(offlineReady.offlineReason != nil)
-    #expect(offlineClient.savedConversations().map(\.id) == [id2, id1])
-    await offlineClient.close()
+    let unconfiguredClient = ChatClient(options: options)
+    let unconfiguredReady = try await unconfiguredClient.connect()
+    #expect(unconfiguredReady.conversationId == nil)
+    #expect(unconfiguredReady.messages.isEmpty)
+    #expect(!unconfiguredReady.openRouterConfigured)
+    #expect(unconfiguredClient.savedConversations().map(\.id) == [id2, id1])
+    await unconfiguredClient.close()
 }

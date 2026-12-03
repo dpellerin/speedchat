@@ -21,7 +21,6 @@ private func writeSavedConversation(
         createdAt: "2026-04-05T10:00:00.000Z",
         updatedAt: "2026-04-05T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-1",
         messages: [
             ChatMessage(id: "b1-u1", role: "user", text: "Dialing in ESPRESSO shots today."),
             ChatMessage(id: "b1-a1", role: "assistant", text: "Try adjusting the BURR spacing slightly finer."),
@@ -35,7 +34,6 @@ private func writeSavedConversation(
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-2",
         messages: [
             ChatMessage(id: "t1-u1", role: "user", text: "Compare flat and conical designs."),
             ChatMessage(id: "t1-a1", role: "assistant", text: "Both styles work well for espresso."),
@@ -49,7 +47,6 @@ private func writeSavedConversation(
         createdAt: "2026-04-03T10:00:00.000Z",
         updatedAt: "2026-04-03T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-3",
         messages: [
             ChatMessage(id: "t2-u1", role: "user", text: "What burr size is ideal for espresso?"),
         ]
@@ -62,7 +59,6 @@ private func writeSavedConversation(
         createdAt: "2026-04-06T10:00:00.000Z",
         updatedAt: "2026-04-06T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-4",
         messages: [
             ChatMessage(id: "p1-u1", role: "user", text: "How do I backflush my espresso machine?"),
         ]
@@ -75,7 +71,6 @@ private func writeSavedConversation(
         createdAt: "2026-04-07T10:00:00.000Z",
         updatedAt: "2026-04-07T10:00:00.000Z",
         model: "openrouter/beam-test",
-        threadId: "openrouter-beam",
         messages: [
             ChatMessage(id: "r1-u1", role: "user", text: "Light vs medium espresso roasts?"),
             ChatMessage(
@@ -98,8 +93,7 @@ private func writeSavedConversation(
         env: [:],
         now: { fixtureNow }
     )
-    let rpc = FakeCodexTransport()
-    let client = ChatClient(rpc: rpc, options: options)
+    let client = ChatClient(options: options)
     _ = try await client.connect()
 
     let results = client.listHistory(query: "  EsPrEsSo   burr ")
@@ -145,7 +139,6 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         createdAt: "2026-04-02T10:00:00.000Z",
         updatedAt: "2026-04-02T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-lisbon",
         messages: [
             ChatMessage(id: "m1", role: "user", text: "Plan a relaxed trip to Portugal."),
             ChatMessage(id: "m2", role: "assistant", text: "Start in Lisbon for three days."),
@@ -161,7 +154,6 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-pastries",
         messages: [
             ChatMessage(id: "p1", role: "user", text: "What should I eat in Portugal?"),
             ChatMessage(id: "p2", role: "assistant", text: "Grilled sardines are everywhere."),
@@ -176,7 +168,6 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         createdAt: "2026-04-03T10:00:00.000Z",
         updatedAt: "2026-04-03T10:00:00.000Z",
         model: "anthropic/claude-sonnet-4.6",
-        threadId: "codex-title-only",
         messages: [
             ChatMessage(id: "c1", role: "user", text: "Pack aprons and towels."),
         ]
@@ -186,9 +177,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         try writeSavedConversation(conv, to: stateURL)
     }
 
-    // Run completely offline (Codex fails to start, no OpenRouter key configured).
-    let offlineRPC = FakeCodexTransport()
-    offlineRPC.failStart = true
+    // Run unconfigured (no OpenRouter key configured).
     let fixtureNow = try #require(StateStore.parseTimestamp("2026-04-08T10:00:00Z"))
     let options = ChatClientOptions(
         openRouterConfigURL: dir.appendingPathComponent("openrouter.json"),
@@ -196,9 +185,9 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         env: [:],
         now: { fixtureNow }
     )
-    let client = ChatClient(rpc: offlineRPC, options: options)
+    let client = ChatClient(options: options)
     let initial = try await client.connect()
-    #expect(initial.offlineReason != nil)
+    #expect(!initial.openRouterConfigured)
 
     // Deep multi-word match centers snippet around the match, highlights all matched words,
     // and targets the first message matching both terms (m3, not m4).
@@ -231,9 +220,9 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
     await client.close()
 }
 
-@Test func sessionTracksScrollTargetMessageIdAcrossReadyOfflineSendAndNewChat() {
+@Test func sessionTracksScrollTargetMessageIdAcrossReadyUnconfiguredSendAndNewChat() {
     var session = ChatSession()
-    let models = [ChatModel(model: "gpt-6-luna", displayName: "GPT-6 Luna", provider: "openai")]
+    let models = [ChatModel(model: "anthropic/claude-sonnet-4.6", displayName: "Claude Sonnet 4.6")]
     let messages = [
         ChatMessage(id: "m1", role: "user", text: "First"),
         ChatMessage(id: "m2", role: "assistant", text: "Second"),
@@ -271,17 +260,17 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
     #expect(session.scrollTargetMessageId == nil)
     session.receive(BridgeEvent(type: "done", conversationId: "conv-a", executionID: session.executionID))
 
-    // Opening while offline preserves scrollTargetMessageId.
+    // Opening while unconfigured preserves scrollTargetMessageId.
     session.receive(BridgeEvent(
-        type: "offlineConversation",
+        type: "unconfigured",
         conversationId: "conv-a",
         messages: messages,
         models: [],
         model: "anthropic/claude-sonnet-4.6",
-        notice: "Offline · Codex unavailable",
+        notice: ChatSession.unconfiguredNotice,
         scrollToMessageId: "m1"
     ))
-    #expect(session.phase == .offline)
+    #expect(session.phase == .unconfigured)
     #expect(session.scrollTargetMessageId == "m1")
 
     // Opening with empty query clears scrollTargetMessageId (scrolls to bottom).
@@ -290,7 +279,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         conversationId: "conv-a",
         messages: messages,
         models: models,
-        model: "gpt-6-luna"
+        model: "anthropic/claude-sonnet-4.6"
     ))
     #expect(session.scrollTargetMessageId == nil)
 

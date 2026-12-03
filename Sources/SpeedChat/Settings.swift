@@ -40,7 +40,6 @@ enum HistoryConfirmation:Equatable {
  static let defaultOpenRouterModels:[ChatModel]=OpenRouterClient.defaultModels
  let defaults:UserDefaults
  let configURL:URL
- @Published var codexPath:String {didSet {defaults.set(codexPath,forKey:"codexPath")}}
  @Published var metrics:Bool {didSet {defaults.set(metrics,forKey:"metrics")}}
  @Published var hotkey:HotKeyBinding
  @Published var historyRetention:HistoryRetention
@@ -55,7 +54,6 @@ enum HistoryConfirmation:Equatable {
  @Published var loginEnabled=false
  @Published var loginStatus=""
  var updateHotkey:((HotKeyBinding)throws->Void)?
- var reconnect:(()->Void)?
  var reloadConfig:(()->Void)?
  var countSavedHistory:(()->Int)?
  var countExpiredHistory:((HistoryRetention)->Int)?
@@ -66,7 +64,6 @@ enum HistoryConfirmation:Equatable {
  init(defaults:UserDefaults = .standard,configURL:URL?=nil) {
   self.defaults=defaults
   self.configURL=configURL ?? OpenRouterClient.configURL()
-  codexPath=defaults.string(forKey:"codexPath") ?? ""
   metrics=defaults.bool(forKey:"metrics")
   hotkey=(defaults.data(forKey:"hotkey").flatMap{try? JSONDecoder().decode(HotKeyBinding.self,from:$0)}) ?? .standard
   historyRetention=defaults.string(forKey:"historyRetention").flatMap(HistoryRetention.init(rawValue:)) ?? .defaultPolicy

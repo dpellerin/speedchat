@@ -2,112 +2,59 @@ import Testing
 import Foundation
 import ChatCore
 @testable import SpeedChat
-private actor EventLog {
- var events=[BridgeEvent]()
- func add(_ event:BridgeEvent) {events.append(event)}
- func contains(_ type:String)->Bool {events.contains{$0.type == type}}
-}
-private func waitFor(_ log:EventLog,_ type:String) async throws {
- for _ in 0..<150 {if await log.contains(type) {return};try await Task.sleep(for:.milliseconds(20))}
- throw NSError(domain:"test",code:1,userInfo:[NSLocalizedDescriptionKey:"Timed out waiting for \(type)"])
-}
-@Test func codexRpcStopRejectsPendingRequestsPromptlyAndRefusesServerToolCalls() async throws {
- let root = FileManager.default.temporaryDirectory.appendingPathComponent("mac-rpc-test-" + UUID().uuidString)
- try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
- defer { try? FileManager.default.removeItem(at: root) }
 
- let fakeCodex = root.appendingPathComponent("fake-codex")
-    let script = """
-    #!/usr/bin/env python3
-    import json, sys
-    # Older Codex CLIs reject unknown --disable flags before initialization.
-    if "--disable" in sys.argv and "browser_annotation_api" in sys.argv:
-        sys.exit("Unknown feature flag: browser_annotation_api")
-    for raw in sys.stdin:
-        msg = json.loads(raw)
-        if msg.get("method") == "initialize":
-            print(json.dumps({"id": msg["id"], "result": {}}), flush=True)
-            print(json.dumps({"id": "blocked", "method": "item/tool/call", "params": {"tool": "shell"}}), flush=True)
-        elif msg.get("id") == "blocked" and "error" in msg:
-            print(json.dumps({"method": "refused", "params": {"code": msg["error"]["code"]}}), flush=True)
-    """
- try script.write(to: fakeCodex, atomically: true, encoding: .utf8)
- try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeCodex.path)
-
- let (refusedStream, refusedCont) = AsyncStream<Int>.makeStream()
- let rpc = JsonRpcProcess(codexOverride: fakeCodex.path)
- rpc.onNotification = { notif in
-  if notif.method == "refused", let code = notif.params["code"] as? Int {
-   refusedCont.yield(code)
-  }
- }
-
- try await rpc.start(cwd: root)
- var refusedCode = 0
- for await code in refusedStream {
-  refusedCode = code
-  break
- }
- #expect(refusedCode == -32601)
-
- let pendingTask = Task<Void, Error> {
-  _ = try await rpc.request(method: "never", params: [:], timeoutMs: 5000)
- }
- try await Task.sleep(for: .milliseconds(30))
- await rpc.stop()
- await #expect(throws: Error.self) {
-  try await pendingTask.value
- }
-}
-@Test func nativeBridgeStartsAndClosesCleanlyWithSymlinkedCodex() async throws {
+@Test @MainActor func nativeBridgeStartsUnconfiguredWithoutApiKeyAndTransitionsToReadyOnReload() async throws {
  let root = FileManager.default.temporaryDirectory.appendingPathComponent("mac-native-bridge-" + UUID().uuidString)
  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
  defer { try? FileManager.default.removeItem(at: root) }
 
- let realCodex = root.appendingPathComponent("real-codex")
- let aliasCodex = root.appendingPathComponent("codex-link")
-    let script = """
-    #!/usr/bin/env python3
-    import json, sys
-    # Older Codex CLIs reject unknown --disable flags before initialization.
-    if "--disable" in sys.argv and "browser_annotation_api" in sys.argv:
-        sys.exit("Unknown feature flag: browser_annotation_api")
-    for raw in sys.stdin:
-        msg = json.loads(raw)
-        method = msg.get("method")
-        mid = msg.get("id")
-        if method == "initialize":
-            print(json.dumps({"id": mid, "result": {}}), flush=True)
-        elif method == "model/list":
-            print(json.dumps({"id": mid, "result": {"data": [{"id": "gpt-6-luna", "model": "gpt-6-luna", "displayName": "GPT-6 Luna", "hidden": False, "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]}}), flush=True)
-        elif method == "thread/start":
-            print(json.dumps({"id": mid, "result": {"thread": {"id": "t-1"}, "model": "gpt-6-luna"}}), flush=True)
-        elif method == "thread/name/set":
-            print(json.dumps({"id": mid, "result": {}}), flush=True)
-    """
- try script.write(to: realCodex, atomically: true, encoding: .utf8)
- try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: realCodex.path)
- try FileManager.default.createSymbolicLink(at: aliasCodex, withDestinationURL: realCodex)
-
- let log = EventLog()
- let bridge = BridgeProcess()
  let stateDir = root.appendingPathComponent("state")
+ let configURL = stateDir.appendingPathComponent("openrouter.json")
+ let stateURL = stateDir.appendingPathComponent("state.json")
  let options = ChatClientOptions(
-  openRouterConfigURL: stateDir.appendingPathComponent("openrouter.json"),
-  stateURL: stateDir.appendingPathComponent("state.json"),
+  openRouterConfigURL: configURL,
+  stateURL: stateURL,
   env: ["SPEEDCHAT_STATE_DIR": stateDir.path]
  )
- bridge.start(codexOverride: aliasCodex.path, options: options) { event in
-  Task { await log.add(event) }
+
+ let bridge = BridgeProcess()
+ let (events, sink) = AsyncStream<BridgeEvent>.makeStream()
+ let timeout = Task {
+  try? await Task.sleep(for: .seconds(5))
+  sink.finish()
  }
- try await waitFor(log, "ready")
+ defer { timeout.cancel() }
+
+ bridge.start(options: options) { event in sink.yield(event) }
+ var iter = events.makeAsyncIterator()
+
+ let store = ChatStore()
+ store.fixtureMode = true
+ let initial = try #require(await iter.next())
+ #expect(initial.type == "unconfigured")
+ #expect(initial.models == [])
+ store.receive(initial)
+ #expect(store.session.phase == .unconfigured)
+ #expect(!store.session.canSend)
+ #expect(store.session.canOpenHistory)
+
+ try OpenRouterClient.saveConfig(key: "sk-or-test", to: configURL)
+ bridge.send(["type": "reloadConfig"])
+ let updated = try #require(await iter.next())
+ #expect(updated.type == "modelsUpdated")
+ #expect(updated.models == OpenRouterClient.defaultModels)
+ store.receive(updated)
+ #expect(store.session.phase == .ready)
+ #expect(store.session.canSend)
+ #expect(store.session.selectedModel == OpenRouterClient.defaultModels[0].model)
+
  let start = Date()
  await withCheckedContinuation { continuation in
   bridge.close { continuation.resume() }
  }
  #expect(Date().timeIntervalSince(start) < 1.5)
- #expect(!(await log.contains("fatal")))
 }
+
 @Test @MainActor func openRouterPreferencesPersistWithPrivatePermissionsAndManageModels() throws {
  let root=FileManager.default.temporaryDirectory.appendingPathComponent("mac-prefs-or-"+UUID().uuidString)
  try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
@@ -130,14 +77,17 @@ private func waitFor(_ log:EventLog,_ type:String) async throws {
  reloaded.removeOpenRouterModel("meta/muse-spark-open")
  #expect(!reloaded.openRouterModels.contains{$0.model == "meta/muse-spark-open"})
 }
+
 @Test @MainActor func statusMenuKeepsShortcutsAndAddsAbout() {
  #expect(AppDelegate.statusMenuSpec.map(\.title) == ["Show SpeedChat","New Chat","History","Settings…","About SpeedChat","Quit SpeedChat"])
  #expect(AppDelegate.statusMenuSpec.map(\.key) == ["","n","k",",","","q"])
  #expect(AppDelegate.statusMenuSpec.map(\.action) == [#selector(AppDelegate.showFromMenu),#selector(AppDelegate.newChat),#selector(AppDelegate.showHistory),#selector(AppDelegate.showSettings),#selector(AppDelegate.showAbout),#selector(AppDelegate.quit)])
 }
+
 private func visibleDate(_ value:String)->String {
  value.replacingOccurrences(of:"\u{202F}",with:" ").replacingOccurrences(of:"\u{00A0}",with:" ")
 }
+
 @Test func aboutInfoFormatsVersionBuildAndRealTimestamp() throws {
  let pacific=try #require(TimeZone(identifier:"America/Los_Angeles"))
  let eastern=try #require(TimeZone(identifier:"America/New_York"))
@@ -163,6 +113,7 @@ private func visibleDate(_ value:String)->String {
  #expect(unreadable.versionLine == "Version 1.1.5 (7)")
  #expect(unreadable.buildDateLine == "Build date unavailable")
 }
+
 @Test func aboutInfoReadsInfoPlistAndOmitsMissingBuildDate() throws {
  var roots=[URL]()
  defer {for root in roots {try? FileManager.default.removeItem(at:root)}}
@@ -201,65 +152,35 @@ private func visibleDate(_ value:String)->String {
  #expect(AboutInfo.current(bundle:development) == AboutInfo(name:"SpeedChat Dev",versionLine:"Development",buildDateLine:"Development build",copyright:nil))
 }
 
-@MainActor @Test func panelChecksCodexDeliveryAndResendsOneVisibleMessage() throws {
+@MainActor @Test func panelRetriesFailedOpenRouterTurnAndIgnoresStaleExecutionEvents() throws {
  let store=ChatStore()
  store.fixtureMode=true
- store.session.receive(BridgeEvent(type:"ready",model:"gpt-6-luna"))
- store.draft="When does it open?"
- store.send()
- let prompt=try #require(store.session.messages.first)
- let executionID=try #require(store.session.executionID)
- #expect(store.fixtureCommands.last == ["type":"send","text":prompt.text,"itemId":prompt.id,"executionID":executionID.uuidString])
-
- store.session.receive(BridgeEvent(type:"error",message:"turn/start timed out.",
-                                  codexRetry:CodexRetry(userMessageId:prompt.id,action:.checkDelivery)))
- #expect(store.session.notice.contains("may already have received"))
- store.retry()
- let retryID=try #require(store.session.executionID)
- #expect(retryID != executionID)
- #expect(store.fixtureCommands.last == ["type":"retryCodex","itemId":prompt.id,"executionID":retryID.uuidString])
- #expect(store.session.messages == [prompt])
-
- store.session.receive(BridgeEvent(type:"conversationUpdated",messages:[prompt],
-                                  codexRetry:CodexRetry(userMessageId:prompt.id,action:.resend),
-                                  executionID:retryID))
- #expect(store.session.notice.contains("could duplicate"))
- store.resend()
- let resendID=try #require(store.session.executionID)
- #expect(resendID != executionID && resendID != retryID)
- #expect(store.fixtureCommands.last == ["type":"resendCodex","itemId":prompt.id,"executionID":resendID.uuidString])
- store.session.receive(BridgeEvent(type:"delta",itemId:"late-reply",delta:"Late reply",executionID:executionID))
- store.session.receive(BridgeEvent(type:"conversationUpdated",messages:[],executionID:retryID))
- store.session.receive(BridgeEvent(type:"done",executionID:executionID))
- #expect(store.session.messages == [prompt])
- #expect(store.session.streaming)
- store.interrupt()
- #expect(store.fixtureCommands.last == ["type":"interrupt","executionID":resendID.uuidString])
-
- store.session.receive(BridgeEvent(type:"error",message:"Codex reply failed after receipt.",executionID:resendID))
- let commands=store.fixtureCommands
- store.retry()
- #expect(store.fixtureCommands == commands)
-
  store.session.receive(BridgeEvent(type:"ready",model:"example/router"))
  store.draft="A router prompt"
  store.send()
- store.session.receive(BridgeEvent(type:"error",message:"OpenRouter request failed."))
+ let firstExecutionID=try #require(store.session.executionID)
+ store.session.receive(BridgeEvent(type:"error",message:"OpenRouter request failed.",executionID:firstExecutionID))
+ #expect(store.session.canRetry)
  store.retry()
+ let retryExecutionID=try #require(store.session.executionID)
+ #expect(retryExecutionID != firstExecutionID)
  #expect(store.fixtureCommands.suffix(2).allSatisfy { $0["type"] == "send" && $0["text"] == "A router prompt" })
+ #expect(store.session.messages.map(\.text) == ["A router prompt","A router prompt"])
+
+ // Stale events from the earlier failed execution cannot affect the active retry.
+ store.session.receive(BridgeEvent(type:"delta",itemId:"late",delta:"Stale",executionID:firstExecutionID))
+ store.session.receive(BridgeEvent(type:"done",executionID:firstExecutionID))
+ #expect(store.session.streaming)
  #expect(store.session.messages.map(\.text) == ["A router prompt","A router prompt"])
 }
 
-@Test func savedConversationReachesPanelWhenCodexExitsDuringStartup() async throws {
+@Test func savedConversationReachesPanelWhileUnconfigured() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let codex = root.appendingPathComponent("fake-codex")
-    try "#!/bin/sh\nexit 17\n".write(to: codex, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: codex.path)
     let stateURL = root.appendingPathComponent("state.json")
     let saved = ChatMessage(id: "saved", role: "assistant", text: "Try Eagle Trail.")
-    try StateStore.save(threadId: "trail", model: "anthropic/claude-sonnet-4.6", to: stateURL, messages: [saved])
+    try StateStore.save(model: "anthropic/claude-sonnet-4.6", to: stateURL, messages: [saved])
 
     let bridge = BridgeProcess()
     let (events, sink) = AsyncStream<BridgeEvent>.makeStream()
@@ -268,7 +189,7 @@ private func visibleDate(_ value:String)->String {
         sink.finish()
     }
     defer { timeout.cancel() }
-    bridge.start(codexOverride: codex.path, options: ChatClientOptions(
+    bridge.start(options: ChatClientOptions(
         openRouterConfigURL: root.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:]
     )) { event in sink.yield(event) }
     var stream = events.makeAsyncIterator()
@@ -276,47 +197,7 @@ private func visibleDate(_ value:String)->String {
     await withCheckedContinuation { continuation in
         bridge.close { continuation.resume() }
     }
-    #expect(initial?.type == "offlineConversation")
+    #expect(initial?.type == "unconfigured")
     #expect(initial?.messages == [saved])
     #expect(initial?.models == [])
-}
-
-func writeBridgeCodexFixture(in root: URL) throws -> String {
-    let executable = root.appendingPathComponent("fake-codex")
-    let script = """
-    #!/usr/bin/env python3
-    import json, sys
-    for raw in sys.stdin:
-        message = json.loads(raw)
-        if "id" not in message:
-            continue
-        method, result = message["method"], {}
-        if method == "model/list":
-            result = {"data": [{"model": "gpt-6-luna", "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]}
-        elif method == "thread/resume":
-            result = {"thread": {"id": message["params"]["threadId"], "name": "Conversation", "turns": []}}
-        print(json.dumps({"id": message["id"], "result": result}), flush=True)
-    """
-    try script.write(to: executable, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-    return executable.path
-}
-
-@Test func retiringCodexWhileItChecksOwnershipRejectsTheUnsentRequest() async throws {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("rpc-retire-" + UUID().uuidString)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let rpc = JsonRpcProcess(codexOverride: try writeBridgeCodexFixture(in: root), env: [:])
-    try await rpc.start(cwd: root)
-
-    do {
-        _ = try await rpc.request(method: "turn/start", params: [:], timeoutMs: 200, whileCurrent: {
-            rpc.retire()
-            return true
-        })
-        Issue.record("Retirement should reject the request without sending it.")
-    } catch {
-        #expect(error.localizedDescription == "Codex app-server is not running.")
-    }
-    await rpc.stop()
 }

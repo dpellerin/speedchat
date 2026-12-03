@@ -2,7 +2,7 @@ import Foundation
 import ChatCore
 
 protocol ChatBackend: AnyObject, Sendable {
-    func start(codexOverride: String, options: ChatClientOptions, onEvent: @escaping @Sendable (BridgeEvent) -> Void)
+    func start(options: ChatClientOptions, onEvent: @escaping @Sendable (BridgeEvent) -> Void)
     func send(_ command: [String: String])
     func close(completion: (@Sendable () -> Void)?)
 }
@@ -16,11 +16,6 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
     private var client: ChatClient?
     private var closing = false
     private var closeCallbacks: [@Sendable () -> Void]?
-    private enum Startup {
-        case connecting(exitReason: String?)
-        case finished
-    }
-    private var startup = Startup.connecting(exitReason: nil)
     private var onEvent: (@Sendable (BridgeEvent) -> Void)?
     private var turnStartedAt: Date?
     private var firstTokenSeen = false
@@ -35,33 +30,17 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
     }
 
     func start(
-        codexOverride: String = "",
         options: ChatClientOptions = ChatClientOptions(),
         onEvent: @escaping @Sendable (BridgeEvent) -> Void
     ) {
         queue.async { [self] in
             guard !closing, client == nil else { return }
             self.onEvent = onEvent
-            self.startup = .connecting(exitReason: nil)
-            let rpc = JsonRpcProcess(codexOverride: codexOverride, env: options.env)
-            let chatClient = ChatClient(rpc: rpc, options: options)
+            let chatClient = ChatClient(options: options)
             self.client = chatClient
 
             chatClient.onTurnEvent = { [weak self] event in
                 self?.enqueueReplyEvent(event)
-            }
-            chatClient.onFatal = { [weak self] error in
-                self?.queue.async { [weak self] in
-                    guard let self, !self.closing else { return }
-                    let reason = StateStore.friendlyError(error)
-                    if case .connecting = self.startup {
-                        // The connection attempt still has to load the saved conversation.
-                        self.startup = .connecting(exitReason: reason)
-                        return
-                    }
-                    self.flushDelta()
-                    self.onEvent?(BridgeEvent(type: "fatal", message: reason))
-                }
             }
 
             Task { [weak self] in
@@ -69,24 +48,13 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                     let ready = try await chatClient.connect()
                     self?.queue.async { [weak self] in
                         guard let self, !self.closing else { return }
-                        let startup = self.startup
-                        self.startup = .finished
-                        var offlineReason = ready.offlineReason
-                        if case .connecting(let exitReason?) = startup {
-                            guard ready.resumed else {
-                                self.onEvent?(BridgeEvent(type: "fatal", message: exitReason))
-                                return
-                            }
-                            offlineReason = offlineReason ?? exitReason
-                        }
                         let notice = (ready.resumed && !ready.messages.isEmpty) ? "Resumed previous chat" : "Ready"
-                        self.emitReady(ready, offlineReason: offlineReason, onlineNotice: notice)
+                        self.emitReady(ready, onlineNotice: notice)
                     }
                 } catch {
                     self?.queue.async { [weak self] in
                         guard let self, !self.closing else { return }
-                        self.startup = .finished
-                        self.onEvent?(BridgeEvent(type: "fatal", message: StateStore.friendlyError(error)))
+                        self.onEvent?(BridgeEvent(type: "error", message: StateStore.friendlyError(error), busy: false))
                     }
                 }
             }
@@ -120,7 +88,7 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
         }
 
         switch event.type {
-        case "message", "replyPlaceholderRemoved", "historyRecovered", "conversationUpdated", "error", "done", "fatal":
+        case "message", "replyPlaceholderRemoved", "error", "done":
             flushDelta()
         default:
             break
@@ -128,8 +96,7 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
         if event.type == "done" {
             emitMetric("response", executionID: event.executionID)
         }
-        if event.type == "done" || event.type == "conversationUpdated" || event.type == "fatal" ||
-            (event.type == "error" && event.busy != true) {
+        if event.type == "done" || (event.type == "error" && event.busy != true) {
             activeExecutionID = nil
         }
         onEvent?(event)
@@ -137,21 +104,32 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
 
     private func emitReady(
         _ ready: ReadyState,
-        offlineReason overrideOfflineReason: String? = nil,
         onlineNotice: String = "Ready",
         clearedActiveConversation: Bool? = nil,
         scrollToMessageId: String? = nil
     ) {
-        let offlineReason = overrideOfflineReason ?? ready.offlineReason
+        if !ready.openRouterConfigured {
+            onEvent?(BridgeEvent(
+                type: "unconfigured",
+                conversationId: ready.conversationId,
+                messages: ready.messages,
+                models: [],
+                model: ready.model,
+                notice: ChatSession.unconfiguredNotice,
+                stateSaveError: ready.stateSaveError,
+                clearedActiveConversation: clearedActiveConversation,
+                scrollToMessageId: scrollToMessageId
+            ))
+            return
+        }
         onEvent?(BridgeEvent(
-            type: offlineReason == nil ? "ready" : "offlineConversation",
+            type: "ready",
             conversationId: ready.conversationId,
             messages: ready.messages,
-            models: offlineReason == nil ? ready.models : [],
+            models: ready.models,
             model: ready.model,
-            notice: offlineReason.map { "Offline · \($0)" } ?? onlineNotice,
+            notice: onlineNotice,
             stateSaveError: ready.stateSaveError,
-            codexRetry: ready.codexRetry,
             clearedActiveConversation: clearedActiveConversation,
             scrollToMessageId: scrollToMessageId
         ))
@@ -166,7 +144,6 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
             type: "error",
             message: StateStore.friendlyError(error),
             busy: chatClient.busy,
-            codexRetry: chatClient.codexRetry,
             executionID: executionID
         ))
     }
@@ -191,27 +168,16 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
 
     func send(_ command: [String: String]) {
         queue.async { [self] in
-            guard !closing, let chatClient = client else {
-                if !closing {
-                    onEvent?(BridgeEvent(type: "fatal", message: "The backend is not running. Reconnect to resume."))
-                }
-                return
-            }
+            guard !closing, let chatClient = client else { return }
             let type = command["type"] ?? ""
             let requestedExecutionID = command["executionID"].flatMap(UUID.init(uuidString:))
-            if type == "send" || type == "retryCodex" || type == "resendCodex" {
+            if type == "send" {
                 let executionID = requestedExecutionID ?? UUID()
                 do {
-                    if type == "send" {
-                        let text = (command["text"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else { return }
-                        let userMessageId = command["itemId"] ?? UUID().uuidString.lowercased()
-                        try chatClient.acceptSend(text, userMessageId: userMessageId, executionID: executionID)
-                    } else {
-                        guard let userMessageId = command["itemId"] else { return }
-                        try chatClient.acceptCodexRetry(userMessageId: userMessageId, resend: type == "resendCodex",
-                                                        executionID: executionID)
-                    }
+                    let text = (command["text"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return }
+                    let userMessageId = command["itemId"] ?? UUID().uuidString.lowercased()
+                    try chatClient.acceptSend(text, userMessageId: userMessageId, executionID: executionID)
                 } catch {
                     emitError(error, client: chatClient, executionID: requestedExecutionID)
                     return
@@ -220,13 +186,7 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                 turnStartedAt = Date()
                 firstTokenSeen = false
                 launchTurn {
-                    // ChatCore publishes failures with the execution that
-                    // produced them and the resulting retry state.
-                    if type == "send" {
-                        try? await chatClient.startSend(executionID: executionID)
-                    } else {
-                        _ = try? await chatClient.startCodexRetry(executionID: executionID)
-                    }
+                    try? await chatClient.startSend(executionID: executionID)
                 }
                 return
             }
@@ -254,7 +214,7 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                         let ready = try await chatClient.selectModel(model)
                         self?.queue.async { [weak self] in
                             guard let self, !self.closing else { return }
-                            self.onEvent?(BridgeEvent(type: "modelSelected", model: ready.model, codexRetry: ready.codexRetry))
+                            self.onEvent?(BridgeEvent(type: "modelSelected", model: ready.model))
                         }
                     } catch {
                         self?.queue.async { [weak self] in
@@ -270,7 +230,12 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                     let ready = await chatClient.reloadOpenRouter()
                     self?.queue.async { [weak self] in
                         guard let self, !self.closing else { return }
-                        self.onEvent?(BridgeEvent(type: "modelsUpdated", models: ready.models, model: ready.model, codexRetry: ready.codexRetry))
+                        self.onEvent?(BridgeEvent(
+                            type: "modelsUpdated",
+                            models: ready.models,
+                            model: ready.model,
+                            notice: ready.openRouterConfigured ? "Ready" : ChatSession.unconfiguredNotice
+                        ))
                     }
                 }
                 return

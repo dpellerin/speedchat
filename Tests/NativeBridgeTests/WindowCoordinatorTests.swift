@@ -945,7 +945,7 @@ private final class ControllableChatBackend: ChatBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var sink: (@Sendable (BridgeEvent) -> Void)?
 
-    func start(codexOverride: String, options: ChatClientOptions, onEvent: @escaping @Sendable (BridgeEvent) -> Void) {
+    func start(options: ChatClientOptions, onEvent: @escaping @Sendable (BridgeEvent) -> Void) {
         lock.withLock { sink = onEvent }
     }
 

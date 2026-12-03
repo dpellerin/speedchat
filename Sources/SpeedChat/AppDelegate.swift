@@ -49,7 +49,6 @@ import ChatCore
   if !fixture {panel.setFrameAutosaveName("SpeedChat.Panel");if !panel.setFrameUsingName("SpeedChat.Panel") {panel.center()}} else {panel.center()}
   hotkey.action={ [weak self] in self?.toggleFromHotKey() }
   preferences.updateHotkey={ [weak self] binding in try self?.hotkey.register(binding) }
-  preferences.reconnect={ [weak self] in self?.applyPreferences();self?.store.connect() }
   preferences.reloadConfig={ [weak self] in
    guard let self else {return}
    self.store.reloadConfig()
@@ -90,7 +89,6 @@ import ChatCore
   if fixture {Task { @MainActor in try? await Task.sleep(for:.milliseconds(700));await self.runUISmoke() }}
  }
  func applyPreferences() {
-  store.codexOverride=preferences.codexPath
   store.developerMetrics=preferences.metrics
   store.historyRetention=preferences.historyRetention
  }

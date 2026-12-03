@@ -71,13 +71,13 @@ public enum OpenRouterClient {
     public static let apiURL = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
 
     public static let defaultModels: [ChatModel] = [
-        ChatModel(model: "deepseek/deepseek-v4.1-flash", displayName: "DeepSeek V4.1 Flash", provider: "openrouter"),
-        ChatModel(model: "mistralai/mistral-large-4-0", displayName: "Mistral Large 4", provider: "openrouter"),
-        ChatModel(model: "qwen/qwen3.8-flash", displayName: "Qwen 3.8 Flash", provider: "openrouter"),
-        ChatModel(model: "moonshotai/kimi-k3", displayName: "Kimi K3", provider: "openrouter"),
-        ChatModel(model: "z-ai/glm-5.3-flashx", displayName: "GLM 5.3 FlashX", provider: "openrouter"),
-        ChatModel(model: "google/gemma-4-26b-a4b-it", displayName: "Gemma 4 26B A4B", provider: "openrouter"),
-        ChatModel(model: "deepseek/deepseek-v4-pro-0813", displayName: "DeepSeek V4 Pro", provider: "openrouter"),
+        ChatModel(model: "deepseek/deepseek-v4.1-flash", displayName: "DeepSeek V4.1 Flash"),
+        ChatModel(model: "mistralai/mistral-large-4-0", displayName: "Mistral Large 4"),
+        ChatModel(model: "qwen/qwen3.8-flash", displayName: "Qwen 3.8 Flash"),
+        ChatModel(model: "moonshotai/kimi-k3", displayName: "Kimi K3"),
+        ChatModel(model: "z-ai/glm-5.3-flashx", displayName: "GLM 5.3 FlashX"),
+        ChatModel(model: "google/gemma-4-26b-a4b-it", displayName: "Gemma 4 26B A4B"),
+        ChatModel(model: "deepseek/deepseek-v4-pro-0813", displayName: "DeepSeek V4 Pro"),
     ]
 
     public static func configURL(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
@@ -119,7 +119,7 @@ public enum OpenRouterClient {
             seen.insert(model)
             let trimmedName = (rawName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let displayName = trimmedName.isEmpty ? formatModelDisplayName(model) : trimmedName
-            entries.append(ChatModel(model: model, displayName: displayName, provider: "openrouter"))
+            entries.append(ChatModel(model: model, displayName: displayName))
         }
 
         if let list = input as? [Any] {
