@@ -34,6 +34,7 @@ public struct OpenRouterStreamOptions: Sendable {
     public var onCitation: (@Sendable (CitationSource) -> Void)?
     public var onReasoning: (@Sendable (String) -> Void)?
     public var fetch: OpenRouterFetch?
+    public var attachmentDataLoader: (@Sendable (ImageAttachment) -> Data?)?
     var dispatch: (@Sendable (URLRequest, @escaping OpenRouterFetch) throws -> Task<OpenRouterHTTPResponse, Error>)?
 
     public init(
@@ -45,7 +46,8 @@ public struct OpenRouterStreamOptions: Sendable {
         onSearching: @escaping @Sendable () -> Void,
         onCitation: (@Sendable (CitationSource) -> Void)? = nil,
         onReasoning: (@Sendable (String) -> Void)? = nil,
-        fetch: OpenRouterFetch? = nil
+        fetch: OpenRouterFetch? = nil,
+        attachmentDataLoader: (@Sendable (ImageAttachment) -> Data?)? = nil
     ) {
         self.key = key
         self.model = model
@@ -56,6 +58,7 @@ public struct OpenRouterStreamOptions: Sendable {
         self.onCitation = onCitation
         self.onReasoning = onReasoning
         self.fetch = fetch
+        self.attachmentDataLoader = attachmentDataLoader
     }
 }
 
@@ -308,13 +311,42 @@ public enum OpenRouterClient {
         var citations: [(url: String, title: String)]
     }
 
+    private static func serializeMessageContent(
+        _ msg: ChatMessage,
+        isCurrentTurn: Bool,
+        attachmentDataLoader: (@Sendable (ImageAttachment) -> Data?)?
+    ) -> Any {
+        guard msg.role == "user", !msg.attachments.isEmpty else {
+            return msg.text
+        }
+        guard isCurrentTurn, let loader = attachmentDataLoader else {
+            return msg.text
+        }
+        var parts = [[String: Any]]()
+        if !msg.text.isEmpty {
+            parts.append(["type": "text", "text": msg.text])
+        }
+        for attachment in msg.attachments {
+            if let data = loader(attachment) {
+                let dataURL = "data:\(attachment.mediaType);base64,\(data.base64EncodedString())"
+                parts.append([
+                    "type": "image_url",
+                    "image_url": ["url": dataURL],
+                ])
+            } else {
+                parts.append(["type": "text", "text": "[Image unavailable]"])
+            }
+        }
+        return parts.isEmpty ? msg.text : parts
+    }
+
     private static func runSingleStream(
         options: OpenRouterStreamOptions,
         extraBody: [String: Any],
         emitContentDeltas: Bool
     ) async throws -> SingleStreamResult {
         let fetchFn = options.fetch ?? liveFetch
-        var apiMessages: [[String: String]] = [
+        var apiMessages: [[String: Any]] = [
             ["role": "system", "content": options.instructions]
         ]
         let replayReasoning = options.model.hasPrefix("reflection/beam-")
@@ -332,8 +364,14 @@ public enum OpenRouterClient {
                 messages.insert(ChatMessage(id: "beam-history", role: "user", text: context), at: 0)
             }
         }
-        for msg in messages {
-            var message = ["role": msg.role, "content": msg.text]
+        let currentTurnUserIndex = messages.lastIndex(where: { $0.role == "user" })
+        for (index, msg) in messages.enumerated() {
+            let content = serializeMessageContent(
+                msg,
+                isCurrentTurn: index == currentTurnUserIndex,
+                attachmentDataLoader: options.attachmentDataLoader
+            )
+            var message: [String: Any] = ["role": msg.role, "content": content]
             if replayReasoning, msg.role == "assistant", let reasoning = msg.reasoning, !reasoning.isEmpty {
                 message["reasoning"] = reasoning
             }
