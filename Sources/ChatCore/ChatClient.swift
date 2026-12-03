@@ -58,7 +58,7 @@ public final class ChatClient: @unchecked Sendable {
         models.first?.model ?? ""
     }
 
-    public static func conversationTitle(_ text: String) -> String {
+    public static func conversationTitle(_ text: String, attachmentCount: Int = 0) -> String {
         var title = text
             .replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"[`#*_]"#, with: "", options: .regularExpression)
@@ -68,7 +68,9 @@ public final class ChatClient: @unchecked Sendable {
             .replacingOccurrences(of: #"^(?:hey[,!]?\s+|please\s+)?(?:can|could|would) you (?:please )?(?:help me |tell me |explain to me )?"#, with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: #"^(?:please |help me )"#, with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: #"[.!?]+$"#, with: "", options: .regularExpression)
-        if title.isEmpty { return "New chat" }
+        if title.isEmpty {
+            return attachmentCount > 0 ? ConversationHistory.imageFallbackLabel(count: attachmentCount) : "New chat"
+        }
         let words = title.split(separator: " ").map(String.init)
         title = words.prefix(10).joined(separator: " ")
         if title.count > 72 {
@@ -241,6 +243,7 @@ public final class ChatClient: @unchecked Sendable {
 
     private func finishHistoryMutationLocked(
         removedCount: Int,
+        removedConversationIds: [String] = [],
         activeRemoved: Bool,
         now: Date
     ) -> HistoryMutationResult {
@@ -248,14 +251,16 @@ public final class ChatClient: @unchecked Sendable {
             return HistoryMutationResult(
                 removedCount: removedCount,
                 clearedActiveConversation: false,
-                readyState: nil
+                readyState: nil,
+                removedConversationIds: removedConversationIds
             )
         }
         let ready = resetToBlankConversationLocked(now: now)
         return HistoryMutationResult(
             removedCount: removedCount,
             clearedActiveConversation: true,
-            readyState: ready
+            readyState: ready,
+            removedConversationIds: removedConversationIds
         )
     }
 
@@ -277,6 +282,7 @@ public final class ChatClient: @unchecked Sendable {
             let activeRemoved = conversation.conversationId.map { pruned.removedIds.contains($0) } ?? false
             return finishHistoryMutationLocked(
                 removedCount: pruned.removedIds.count,
+                removedConversationIds: pruned.removedIds.sorted(),
                 activeRemoved: activeRemoved,
                 now: now
             )
@@ -293,6 +299,7 @@ public final class ChatClient: @unchecked Sendable {
             let activeRemoved = conversation.conversationId != nil || !conversation.messages.isEmpty
             return finishHistoryMutationLocked(
                 removedCount: cleared.removedIds.count,
+                removedConversationIds: cleared.removedIds.sorted(),
                 activeRemoved: activeRemoved,
                 now: now
             )
@@ -309,6 +316,7 @@ public final class ChatClient: @unchecked Sendable {
             let activeRemoved = conversation.conversationId == id
             return finishHistoryMutationLocked(
                 removedCount: deleted.removed ? 1 : 0,
+                removedConversationIds: deleted.removed ? [id] : [],
                 activeRemoved: activeRemoved,
                 now: now
             )
