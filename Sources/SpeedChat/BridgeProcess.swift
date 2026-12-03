@@ -3,6 +3,7 @@ import ChatCore
 
 enum BridgeCommand: Equatable, Sendable {
     case send(text: String, attachments: [DraftImageAttachment] = [], itemId: String? = nil, executionID: UUID? = nil)
+    case retry(itemId: String, executionID: UUID? = nil)
     case newChat
     case selectModel(String)
     case reloadConfig
@@ -201,6 +202,20 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                 launchTurn {
                     try? await chatClient.startSend(executionID: executionID)
                 }
+            case let .retry(itemId, requestedExecutionID):
+                let executionID = requestedExecutionID ?? UUID()
+                do {
+                    try chatClient.acceptRetry(userMessageId: itemId, executionID: executionID)
+                } catch {
+                    emitError(error, client: chatClient, executionID: requestedExecutionID)
+                    return
+                }
+                activeExecutionID = executionID
+                turnStartedAt = Date()
+                firstTokenSeen = false
+                launchTurn {
+                    try? await chatClient.startSend(executionID: executionID)
+                }
             case .newChat:
                 Task { [weak self] in
                     do {
@@ -267,6 +282,7 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                         type: "history",
                         history: chatClient.listHistory(query: query),
                         clearedActiveConversation: result.clearedActiveConversation,
+                        removedConversationIds: result.removedConversationIds.isEmpty ? nil : result.removedConversationIds,
                         query: query
                     ))
                 } catch {
@@ -282,6 +298,7 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                         type: "history",
                         history: chatClient.listHistory(query: query),
                         clearedActiveConversation: result.clearedActiveConversation,
+                        removedConversationIds: result.removedConversationIds.isEmpty ? nil : result.removedConversationIds,
                         query: query
                     ))
                 } catch {
@@ -296,7 +313,8 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                     onEvent?(BridgeEvent(
                         type: "history",
                         history: [],
-                        clearedActiveConversation: result.clearedActiveConversation
+                        clearedActiveConversation: result.clearedActiveConversation,
+                        removedConversationIds: result.removedConversationIds.isEmpty ? nil : result.removedConversationIds
                     ))
                 } catch {
                     emitError(error, client: chatClient)

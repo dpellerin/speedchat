@@ -58,7 +58,7 @@ public final class ChatClient: @unchecked Sendable {
         models.first?.model ?? ""
     }
 
-    public static func conversationTitle(_ text: String) -> String {
+    public static func conversationTitle(_ text: String, attachmentCount: Int = 0) -> String {
         var title = text
             .replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"[`#*_]"#, with: "", options: .regularExpression)
@@ -68,7 +68,9 @@ public final class ChatClient: @unchecked Sendable {
             .replacingOccurrences(of: #"^(?:hey[,!]?\s+|please\s+)?(?:can|could|would) you (?:please )?(?:help me |tell me |explain to me )?"#, with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: #"^(?:please |help me )"#, with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: #"[.!?]+$"#, with: "", options: .regularExpression)
-        if title.isEmpty { return "New chat" }
+        if title.isEmpty {
+            return attachmentCount > 0 ? ConversationHistory.imageFallbackLabel(count: attachmentCount) : "New chat"
+        }
         let words = title.split(separator: " ").map(String.init)
         title = words.prefix(10).joined(separator: " ")
         if title.count > 72 {
@@ -241,6 +243,7 @@ public final class ChatClient: @unchecked Sendable {
 
     private func finishHistoryMutationLocked(
         removedCount: Int,
+        removedConversationIds: [String] = [],
         activeRemoved: Bool,
         now: Date
     ) -> HistoryMutationResult {
@@ -248,14 +251,16 @@ public final class ChatClient: @unchecked Sendable {
             return HistoryMutationResult(
                 removedCount: removedCount,
                 clearedActiveConversation: false,
-                readyState: nil
+                readyState: nil,
+                removedConversationIds: removedConversationIds
             )
         }
         let ready = resetToBlankConversationLocked(now: now)
         return HistoryMutationResult(
             removedCount: removedCount,
             clearedActiveConversation: true,
-            readyState: ready
+            readyState: ready,
+            removedConversationIds: removedConversationIds
         )
     }
 
@@ -277,6 +282,7 @@ public final class ChatClient: @unchecked Sendable {
             let activeRemoved = conversation.conversationId.map { pruned.removedIds.contains($0) } ?? false
             return finishHistoryMutationLocked(
                 removedCount: pruned.removedIds.count,
+                removedConversationIds: pruned.removedIds.sorted(),
                 activeRemoved: activeRemoved,
                 now: now
             )
@@ -293,6 +299,7 @@ public final class ChatClient: @unchecked Sendable {
             let activeRemoved = conversation.conversationId != nil || !conversation.messages.isEmpty
             return finishHistoryMutationLocked(
                 removedCount: cleared.removedIds.count,
+                removedConversationIds: cleared.removedIds.sorted(),
                 activeRemoved: activeRemoved,
                 now: now
             )
@@ -309,6 +316,7 @@ public final class ChatClient: @unchecked Sendable {
             let activeRemoved = conversation.conversationId == id
             return finishHistoryMutationLocked(
                 removedCount: deleted.removed ? 1 : 0,
+                removedConversationIds: deleted.removed ? [id] : [],
                 activeRemoved: activeRemoved,
                 now: now
             )
@@ -497,6 +505,43 @@ public final class ChatClient: @unchecked Sendable {
         try await startSend(executionID: executionID)
     }
 
+    /// Register an in-place Retry for an existing failed user message without duplicating it.
+    public func acceptRetry(userMessageId: String, executionID: UUID) throws {
+        try sync {
+            try requireOpen()
+            try ensureIdleLocked()
+            let key = openRouterConfig.key
+            guard !key.isEmpty else {
+                throw NSError(domain: "SpeedChat.Client", code: 7, userInfo: [
+                    NSLocalizedDescriptionKey: "OpenRouter API key is required. Add your key in SpeedChat Settings.",
+                ])
+            }
+            guard !model.isEmpty else {
+                throw NSError(domain: "SpeedChat.Client", code: 6, userInfo: [
+                    NSLocalizedDescriptionKey: "Chat is not ready.",
+                ])
+            }
+            guard conversation.messages.last?.id == userMessageId,
+                  conversation.messages.last?.role == "user" else {
+                throw NSError(domain: "SpeedChat.Client", code: 14, userInfo: [
+                    NSLocalizedDescriptionKey: "There is no failed message to retry.",
+                ])
+            }
+            activeExecution = ActiveExecution(
+                id: executionID,
+                pendingSend: PendingSend(model: model, openRouterKey: key),
+                openRouter: OpenRouterReply()
+            )
+            resetCitationStateLocked()
+        }
+    }
+
+    public func retry(userMessageId: String) async throws {
+        let executionID = UUID()
+        try acceptRetry(userMessageId: userMessageId, executionID: executionID)
+        try await startSend(executionID: executionID)
+    }
+
     public func startSend(executionID: UUID) async throws {
         let pending = sync { () -> PendingSend? in
             guard activeExecution?.id == executionID, let pending = activeExecution?.pendingSend else { return nil }
@@ -644,7 +689,15 @@ public final class ChatClient: @unchecked Sendable {
             rawText = reply.streamedText
             reasoning = nil
         case .failed(let error):
-            emitTurnEvent(BridgeEvent(type: "error", message: StateStore.friendlyError(error), busy: false), executionID: executionID) {
+            emitTurnEvent(
+                BridgeEvent(
+                    type: "error",
+                    conversationId: conversation.conversationId,
+                    message: StateStore.friendlyError(error),
+                    busy: false
+                ),
+                executionID: executionID
+            ) {
                 onError?(error)
             }
             return

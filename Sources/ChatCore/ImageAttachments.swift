@@ -65,6 +65,8 @@ public enum ImageAttachmentLimits {
     public static let maxAttachmentsPerMessage = 5
     public static let maxLongestEdge = 1536
     public static let maxEncodedByteSize = 5 * 1024 * 1024
+    public static let maxReplayedEarlierImages = 3
+    public static let maxCombinedReplayBytes = 10 * 1024 * 1024
 
     public static let supportedContentTypes: [UTType] = [
         .png,
