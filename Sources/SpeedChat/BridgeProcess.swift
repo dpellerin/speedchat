@@ -267,6 +267,7 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                         type: "history",
                         history: chatClient.listHistory(query: query),
                         clearedActiveConversation: result.clearedActiveConversation,
+                        removedConversationIds: result.removedConversationIds.isEmpty ? nil : result.removedConversationIds,
                         query: query
                     ))
                 } catch {
@@ -282,6 +283,7 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                         type: "history",
                         history: chatClient.listHistory(query: query),
                         clearedActiveConversation: result.clearedActiveConversation,
+                        removedConversationIds: result.removedConversationIds.isEmpty ? nil : result.removedConversationIds,
                         query: query
                     ))
                 } catch {
@@ -296,7 +298,8 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                     onEvent?(BridgeEvent(
                         type: "history",
                         history: [],
-                        clearedActiveConversation: result.clearedActiveConversation
+                        clearedActiveConversation: result.clearedActiveConversation,
+                        removedConversationIds: result.removedConversationIds.isEmpty ? nil : result.removedConversationIds
                     ))
                 } catch {
                     emitError(error, client: chatClient)

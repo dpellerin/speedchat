@@ -105,7 +105,7 @@ public enum StateStore {
 
     static func derivedTitle(from messages: [ChatMessage]) -> String {
         if let firstUser = messages.first(where: { $0.role == "user" }) {
-            return ChatClient.conversationTitle(firstUser.text)
+            return ChatClient.conversationTitle(firstUser.text, attachmentCount: firstUser.attachments.count)
         }
         return "New chat"
     }
@@ -480,7 +480,7 @@ public enum StateStore {
             if let attachmentEntries = try? FileManager.default.contentsOfDirectory(
                 at: attachmentsDirectory,
                 includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
+                options: []
             ) {
                 for entry in attachmentEntries {
                     try StateStore.removeFileIfExists(at: entry)
@@ -501,8 +501,8 @@ public enum StateStore {
             let existed = FileManager.default.fileExists(atPath: fileURL.path)
             if existed {
                 try StateStore.removeFileIfExists(at: fileURL)
-                try removeAttachmentsIfExists(for: id)
             }
+            try removeAttachmentsIfExists(for: id)
             let removedActive = activeRecord?.activeConversationId == id
             try clearActiveStateIfNeeded(activeRecord, removedActive: removedActive, now: now)
             return (existed, removedActive)

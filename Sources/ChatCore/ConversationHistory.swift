@@ -52,11 +52,18 @@ public struct HistoryMutationResult: Equatable, Sendable {
     public var removedCount: Int
     public var clearedActiveConversation: Bool
     public var readyState: ReadyState?
+    public var removedConversationIds: [String]
 
-    public init(removedCount: Int, clearedActiveConversation: Bool, readyState: ReadyState? = nil) {
+    public init(
+        removedCount: Int,
+        clearedActiveConversation: Bool,
+        readyState: ReadyState? = nil,
+        removedConversationIds: [String] = []
+    ) {
         self.removedCount = removedCount
         self.clearedActiveConversation = clearedActiveConversation
         self.readyState = readyState
+        self.removedConversationIds = removedConversationIds
     }
 }
 
@@ -210,13 +217,23 @@ public enum ConversationHistory {
         return scored.map(\.entry)
     }
 
-    /// Single-line preview derived strictly from visible message text (never private Beam reasoning).
+    public static func imageFallbackLabel(count: Int) -> String {
+        count == 1 ? "Image" : "\(count) images"
+    }
+
+    /// Single-line preview derived strictly from visible message text (never private Beam reasoning),
+    /// falling back to `"Image"` or `"<N> images"` for image-only messages.
     public static func latestMessagePreview(from messages: [ChatMessage]) -> String {
-        let candidate = messages.reversed().first {
-            ($0.role == "user" || $0.role == "assistant") &&
-            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }?.text ?? ""
-        let collapsed = normalizeWhitespace(candidate)
+        guard let latest = messages.reversed().first(where: { message in
+            (message.role == "user" || message.role == "assistant") &&
+            (!message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !message.attachments.isEmpty)
+        }) else {
+            return ""
+        }
+        let collapsed = normalizeWhitespace(latest.text)
+        if collapsed.isEmpty {
+            return imageFallbackLabel(count: latest.attachments.count)
+        }
         guard collapsed.count > maxPreviewLength else { return collapsed }
         let cutoff = collapsed.index(collapsed.startIndex, offsetBy: maxPreviewLength - 1)
         let sliced = String(collapsed[..<cutoff]).replacingOccurrences(

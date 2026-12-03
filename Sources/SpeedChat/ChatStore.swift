@@ -130,14 +130,18 @@ struct LightboxImage: Equatable {
  }
  func receive(_ event:BridgeEvent) {
   if event.type == "history" {
+   if let removedIds=event.removedConversationIds {
+    for removedId in removedIds {draftsByConversation.removeValue(forKey:removedId)}
+   }
    if let eventQuery=event.query,eventQuery != historyQuery {
     if event.clearedActiveConversation != nil {onHistoryChanged?()}
     return
    }
    historyEntries=event.history ?? []
    selectedHistoryIndex=historyEntries.isEmpty ? 0 : min(max(selectedHistoryIndex,0),historyEntries.count-1)
-   if !hasActiveHistoryQuery && historyEntries.isEmpty && event.clearedActiveConversation == true {
-    draftsByConversation.removeAll()
+   if event.clearedActiveConversation != nil && (event.query ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+    let survivingIds=Set(historyEntries.map(\.id))
+    draftsByConversation=draftsByConversation.filter {survivingIds.contains($0.key)}
    }
    changed?()
    onHistoryChanged?()
@@ -399,7 +403,7 @@ struct LightboxImage: Equatable {
   draftsByConversation.removeValue(forKey:entry.id)
   let deletingActive=entry.id == session.conversationId
   if deletingActive {
-   draft="";draftAttachments=[];attachmentNotice=nil;blankDraft=ComposerDraft();activeConversationDeletedInHistory=true
+   draft="";draftAttachments=[];attachmentNotice=nil;blankDraft=ComposerDraft();pendingAttachmentData.removeAll();activeConversationDeletedInHistory=true
   }
   if bridge != nil || fixtureMode {
    command(.deleteConversation(conversationId:entry.id,query:historyQuery))
@@ -438,6 +442,7 @@ struct LightboxImage: Equatable {
   pendingDeleteEntry=nil
   activeConversationDeletedInHistory=false
   draftsByConversation.removeAll()
+  draft="";draftAttachments=[];attachmentNotice=nil;blankDraft=ComposerDraft();pendingAttachmentData.removeAll()
   if bridge != nil || fixtureMode {
    command(.clearHistory)
   } else {
