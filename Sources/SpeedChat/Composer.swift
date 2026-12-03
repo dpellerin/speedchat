@@ -11,12 +11,116 @@ extension NSEvent.ModifierFlags {
 }
 @MainActor final class ComposerTextView:NSTextView {
  var send:(()->Void)?
+ var onAttachImages:((PasteboardImagePayload)->Void)?
+ var onDropTargetChanged:((Bool)->Void)?
+ var pasteboardItemsProvider:()->[NSPasteboardItem]={NSPasteboard.general.pasteboardItems ?? []}
+ var fallbackPaste:((Any?)->Void)?
+ private var interceptingDrop=false
+
  override func keyDown(with event:NSEvent) {
   switch KeyboardPolicy.action(code:event.keyCode,modifiers:event.modifierFlags.chatModifiers) {
   case .send:send?()
   case .newline:insertNewlineIgnoringFieldEditor(nil)
   default:super.keyDown(with:event)
   }
+ }
+
+ override func validateUserInterfaceItem(_ item:any NSValidatedUserInterfaceItem) -> Bool {
+  if item.action == #selector(NSText.paste(_:)),
+     isEditable,
+     PasteboardImageExtractor.extractForPaste(items:pasteboardItemsProvider()) != nil {
+   return true
+  }
+  return super.validateUserInterfaceItem(item)
+ }
+
+ override func paste(_ sender:Any?) {
+  if isEditable,
+     let payload=PasteboardImageExtractor.extractForPaste(items:pasteboardItemsProvider()) {
+   onAttachImages?(payload)
+   return
+  }
+  if let fallbackPaste {
+   fallbackPaste(sender)
+  } else {
+   super.paste(sender)
+  }
+ }
+
+ func handleDropEntered(items:[NSPasteboardItem]) -> NSDragOperation? {
+  guard isEditable, PasteboardImageExtractor.canAcceptDrop(items:items) else {
+   if interceptingDrop {
+    interceptingDrop=false
+    onDropTargetChanged?(false)
+   }
+   return nil
+  }
+  interceptingDrop=true
+  onDropTargetChanged?(true)
+  return .copy
+ }
+
+ func handleDropExited() {
+  if interceptingDrop {
+   interceptingDrop=false
+   onDropTargetChanged?(false)
+  }
+ }
+
+ func handlePerformDrop(items:[NSPasteboardItem]) -> Bool {
+  let wasIntercepting=interceptingDrop
+  interceptingDrop=false
+  onDropTargetChanged?(false)
+  guard isEditable, let payload=PasteboardImageExtractor.extractForDrop(items:items) else {
+   return wasIntercepting ? false : false
+  }
+  onAttachImages?(payload)
+  return true
+ }
+
+ override func draggingEntered(_ sender:any NSDraggingInfo) -> NSDragOperation {
+  if let op=handleDropEntered(items:sender.draggingPasteboard.pasteboardItems ?? []) {
+   return op
+  }
+  return super.draggingEntered(sender)
+ }
+
+ override func draggingUpdated(_ sender:any NSDraggingInfo) -> NSDragOperation {
+  if let op=handleDropEntered(items:sender.draggingPasteboard.pasteboardItems ?? []) {
+   return op
+  }
+  return super.draggingUpdated(sender)
+ }
+
+ override func draggingExited(_ sender:(any NSDraggingInfo)?) {
+  if interceptingDrop {
+   handleDropExited()
+   return
+  }
+  super.draggingExited(sender)
+ }
+
+ override func prepareForDragOperation(_ sender:any NSDraggingInfo) -> Bool {
+  if isEditable && PasteboardImageExtractor.canAcceptDrop(from:sender.draggingPasteboard) {
+   return true
+  }
+  return super.prepareForDragOperation(sender)
+ }
+
+ override func performDragOperation(_ sender:any NSDraggingInfo) -> Bool {
+  let items=sender.draggingPasteboard.pasteboardItems ?? []
+  if isEditable && PasteboardImageExtractor.canAcceptDrop(items:items) {
+   return handlePerformDrop(items:items)
+  }
+  return super.performDragOperation(sender)
+ }
+
+ override func concludeDragOperation(_ sender:(any NSDraggingInfo)?) {
+  if interceptingDrop {
+   handleDropExited()
+   return
+  }
+  super.concludeDragOperation(sender)
  }
 }
 struct Composer:NSViewRepresentable {
@@ -25,6 +129,8 @@ struct Composer:NSViewRepresentable {
  var enabled:Bool
  var focusToken:Int
  var send:()->Void
+ var onAttachImages:((PasteboardImagePayload)->Void)?=nil
+ var onDropTargetChanged:((Bool)->Void)?=nil
  func makeCoordinator() -> Coordinator {Coordinator(self)}
  func makeNSView(context:Context) -> NSScrollView {
   let scroll=NSScrollView();scroll.drawsBackground=false;scroll.hasVerticalScroller=true;scroll.autohidesScrollers=true
@@ -32,6 +138,7 @@ struct Composer:NSViewRepresentable {
   view.font = .systemFont(ofSize:15);view.textColor = .labelColor;view.backgroundColor = .clear;view.drawsBackground=false
   view.textContainerInset=NSSize(width:10,height:10);view.isVerticallyResizable=true;view.isHorizontallyResizable=false
   view.autoresizingMask=[.width];view.textContainer?.widthTracksTextView=true;view.textContainer?.containerSize=NSSize(width:400,height:CGFloat.greatestFiniteMagnitude)
+  view.registerForDraggedTypes(view.registeredDraggedTypes + PasteboardImageExtractor.draggedTypes)
   view.delegate=context.coordinator;scroll.documentView=view;context.coordinator.view=view
   view.setAccessibilityLabel("Message SpeedChat");return scroll
  }
@@ -40,6 +147,8 @@ struct Composer:NSViewRepresentable {
   guard let view=scroll.documentView as? ComposerTextView else {return}
   if view.string != text {view.string=text;context.coordinator.measure()}
   view.isEditable=enabled;view.send=send
+  view.onAttachImages=onAttachImages
+  view.onDropTargetChanged=onDropTargetChanged
   if context.coordinator.focusToken != focusToken {
    context.coordinator.focusToken=focusToken
    DispatchQueue.main.async {

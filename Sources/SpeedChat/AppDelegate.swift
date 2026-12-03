@@ -28,7 +28,11 @@ import ChatCore
   panel.isFloatingPanel=false;panel.level = .normal;panel.hidesOnDeactivate=false;panel.isReleasedWhenClosed=false
   panel.collectionBehavior=WindowCoordinator.panelCollectionBehavior;panel.minSize=NSSize(width:580,height:480)
   panel.delegate=self
-  panel.contentView=NSHostingView(rootView:PanelView(store:store,preferences:preferences,scroll:scroll,settings:{[weak self] in self?.showSettings()},dismiss:{[weak self] in self?.hide()}))
+  let hostingView=PanelDropHostingView(rootView:PanelView(store:store,preferences:preferences,scroll:scroll,settings:{[weak self] in self?.showSettings()},dismiss:{[weak self] in self?.hide()}))
+  hostingView.canAcceptDrop={ [weak self] in !(self?.store.showingHistory ?? true) }
+  hostingView.onDropTargetChanged={ [weak self] active in self?.store.setDropTargeted(active,source:.panel) }
+  hostingView.onAttachImages={ [weak self] payload in self?.store.attachPasteboardPayload(payload) }
+  panel.contentView=hostingView
   windowCoordinator=WindowCoordinator(
    workspace:AppKitWindowWorkspace(
     panel:panel,

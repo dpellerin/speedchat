@@ -325,6 +325,28 @@ struct PanelView:View {
   }
    .frame(minWidth:400,minHeight:460)
    .background(colorScheme == .light ? Color.white : Color(nsColor:.windowBackgroundColor))
+   .overlay {
+    if store.isDropTargeted && !store.showingHistory {
+     ZStack {
+      RoundedRectangle(cornerRadius:12)
+       .fill(Color.accentColor.opacity(0.05))
+       .overlay(
+        RoundedRectangle(cornerRadius:12)
+         .strokeBorder(Color.accentColor.opacity(0.55),style:StrokeStyle(lineWidth:2,dash:[6,4]))
+       )
+       .padding(8)
+      Label("Drop images to attach",systemImage:"photo.badge.plus")
+       .font(.callout.weight(.medium))
+       .foregroundStyle(Color.accentColor)
+       .padding(.horizontal,14)
+       .padding(.vertical,8)
+       .background(.regularMaterial,in:Capsule())
+       .overlay(Capsule().stroke(Color.accentColor.opacity(0.35),lineWidth:1))
+     }
+     .allowsHitTesting(false)
+     .accessibilityIdentifier("speedchat-drop-target-overlay")
+    }
+   }
    .environment(\.openURL,OpenURLAction {url in NativeActions.open(url) ? .handled : .discarded})
    .onAppear {scroll.changed={near in store.followBottom=near}}
    .alert(
@@ -661,11 +683,19 @@ struct PanelView:View {
     .padding(.bottom,9)
     ZStack(alignment:.topLeading) {
      if store.draft.isEmpty {Text(store.session.streaming ? "Press Esc to stop" : (store.session.phase == .unconfigured ? "Add an OpenRouter API key in Settings" : (store.draftAttachments.isEmpty ? "Message SpeedChat" : "Add a caption or press Return to send"))).foregroundStyle(.tertiary).padding(.leading,10).padding(.top,13).allowsHitTesting(false)}
-     Composer(text:$store.draft,height:$store.composerHeight,enabled:true,focusToken:store.focusToken,send:store.send).frame(height:store.composerHeight)
+     Composer(
+      text:$store.draft,
+      height:$store.composerHeight,
+      enabled:true,
+      focusToken:store.focusToken,
+      send:store.send,
+      onAttachImages:{store.attachPasteboardPayload($0)},
+      onDropTargetChanged:{store.setDropTargeted($0,source:.composer)}
+     ).frame(height:store.composerHeight)
     }
     Button {if store.session.streaming {store.interrupt()} else {store.send()}} label:{Image(systemName:store.session.streaming ? "stop.fill" : "arrow.up").font(.system(size:15,weight:.semibold)).frame(width:30,height:30)}.buttonStyle(.borderedProminent).clipShape(Circle()).disabled(!store.session.streaming && !store.canSendDraft).help(store.session.streaming ? "Stop response" : "Send message").padding(8)
    }
-  }.background {RoundedRectangle(cornerRadius:16).fill(Color(nsColor:.textBackgroundColor).opacity(0.75))}.overlay(RoundedRectangle(cornerRadius:16).stroke(Color.secondary.opacity(0.2),lineWidth:1))
+  }.background {RoundedRectangle(cornerRadius:16).fill(Color(nsColor:.textBackgroundColor).opacity(0.75))}.overlay(RoundedRectangle(cornerRadius:16).stroke(store.isDropTargeted ? Color.accentColor.opacity(0.65) : Color.secondary.opacity(0.2),lineWidth:store.isDropTargeted ? 1.5 : 1))
  }
  private var hints:some View {
   VStack(alignment:.leading,spacing:4) {
