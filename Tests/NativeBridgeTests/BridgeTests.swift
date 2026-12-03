@@ -158,20 +158,29 @@ private func visibleDate(_ value:String)->String {
  store.session.receive(BridgeEvent(type:"ready",model:"example/router"))
  store.draft="A router prompt"
  store.send()
+ let firstMessageID=try #require(store.session.messages.last?.id)
  let firstExecutionID=try #require(store.session.executionID)
  store.session.receive(BridgeEvent(type:"error",message:"OpenRouter request failed.",executionID:firstExecutionID))
  #expect(store.session.canRetry)
  store.retry()
  let retryExecutionID=try #require(store.session.executionID)
  #expect(retryExecutionID != firstExecutionID)
- #expect(store.fixtureCommands.suffix(2).allSatisfy { if case let .send(text, _, _, _) = $0 { text == "A router prompt" } else { false } })
- #expect(store.session.messages.map(\.text) == ["A router prompt","A router prompt"])
+ #expect(store.fixtureCommands.count == 2)
+ if case let .send(text, _, itemId, executionID) = store.fixtureCommands[0] {
+  #expect(text == "A router prompt")
+  #expect(itemId == firstMessageID)
+  #expect(executionID == firstExecutionID)
+ } else {
+  Issue.record("Expected initial .send command")
+ }
+ #expect(store.fixtureCommands[1] == .retry(itemId: firstMessageID, executionID: retryExecutionID))
+ #expect(store.session.messages.map(\.text) == ["A router prompt"])
 
  // Stale events from the earlier failed execution cannot affect the active retry.
  store.session.receive(BridgeEvent(type:"delta",itemId:"late",delta:"Stale",executionID:firstExecutionID))
  store.session.receive(BridgeEvent(type:"done",executionID:firstExecutionID))
  #expect(store.session.streaming)
- #expect(store.session.messages.map(\.text) == ["A router prompt","A router prompt"])
+ #expect(store.session.messages.map(\.text) == ["A router prompt"])
 }
 
 @Test func savedConversationReachesPanelWhileUnconfigured() async throws {

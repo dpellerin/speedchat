@@ -3,6 +3,7 @@ import ChatCore
 
 enum BridgeCommand: Equatable, Sendable {
     case send(text: String, attachments: [DraftImageAttachment] = [], itemId: String? = nil, executionID: UUID? = nil)
+    case retry(itemId: String, executionID: UUID? = nil)
     case newChat
     case selectModel(String)
     case reloadConfig
@@ -191,6 +192,20 @@ final class BridgeProcess: ChatBackend, @unchecked Sendable {
                     guard !text.isEmpty || !attachments.isEmpty else { return }
                     let userMessageId = itemId ?? UUID().uuidString.lowercased()
                     try chatClient.acceptSend(text, attachments: attachments, userMessageId: userMessageId, executionID: executionID)
+                } catch {
+                    emitError(error, client: chatClient, executionID: requestedExecutionID)
+                    return
+                }
+                activeExecutionID = executionID
+                turnStartedAt = Date()
+                firstTokenSeen = false
+                launchTurn {
+                    try? await chatClient.startSend(executionID: executionID)
+                }
+            case let .retry(itemId, requestedExecutionID):
+                let executionID = requestedExecutionID ?? UUID()
+                do {
+                    try chatClient.acceptRetry(userMessageId: itemId, executionID: executionID)
                 } catch {
                     emitError(error, client: chatClient, executionID: requestedExecutionID)
                     return

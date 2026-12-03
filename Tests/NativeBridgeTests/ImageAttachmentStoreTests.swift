@@ -224,3 +224,208 @@ private func makeTestPNG(width: Int = 40, height: Int = 30, transparent: Bool = 
     #expect(diskBytes == staged.data)
 }
 
+@Test @MainActor func bridgeAndStoreRetryVisionUnsupportedImageOnlyTurnInPlaceAcrossModelSwitch() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("speedchat-bridge-retry-img-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let stateURL = dir.appendingPathComponent("state.json")
+    let configURL = dir.appendingPathComponent("openrouter.json")
+    let models = [
+        ChatModel(model: "deepseek/deepseek-v4.1-flash", displayName: "DeepSeek V4.1 Flash"),
+        ChatModel(model: "openai/gpt-4.1-mini", displayName: "GPT-4.1 Mini"),
+    ]
+    try OpenRouterClient.saveConfig(key: "sk-or-test-key", models: models, to: configURL)
+    let imgURL = dir.appendingPathComponent("ui-bug.png")
+    try makeTestPNG(width: 44, height: 32, transparent: false).write(to: imgURL)
+
+    final class RequestLog: @unchecked Sendable {
+        let lock = NSLock()
+        var payloads = [[String: Any]]()
+        func append(_ data: Data) {
+            if let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                lock.withLock { payloads.append(parsed) }
+            }
+        }
+        func all() -> [[String: Any]] { lock.withLock { payloads } }
+    }
+    let log = RequestLog()
+    let fetch: OpenRouterFetch = { request in
+        let body = try #require(request.httpBody)
+        log.append(body)
+        let parsed = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let model = try #require(parsed["model"] as? String)
+        if model == "deepseek/deepseek-v4.1-flash" {
+            return OpenRouterHTTPResponse(
+                statusCode: 422,
+                lines: AsyncThrowingStream { $0.finish() },
+                errorBody: #"{"error":{"message":"No endpoints found that support image input","code":422}}"#
+            )
+        }
+        return OpenRouterHTTPResponse(
+            statusCode: 200,
+            lines: AsyncThrowingStream { continuation in
+                continuation.yield(#"data: {"choices":[{"delta":{"content":"Got it."}}]}"#)
+                continuation.yield("data: [DONE]")
+                continuation.finish()
+            }
+        )
+    }
+
+    let bridge = BridgeProcess()
+    let store = ChatStore()
+    store.fixtureMode = true
+    store.stateURL = stateURL
+
+    let (events, sink) = AsyncStream<BridgeEvent>.makeStream()
+    bridge.start(
+        options: ChatClientOptions(
+            openRouterFetch: fetch,
+            openRouterConfigURL: configURL,
+            stateURL: stateURL,
+            env: [:]
+        ),
+        onEvent: { sink.yield($0) }
+    )
+    let forward = Task { @MainActor in
+        for await event in events {
+            store.receive(event)
+        }
+    }
+    defer {
+        forward.cancel()
+        sink.finish()
+        bridge.close()
+    }
+
+    try await waitForHistoryCondition { store.session.canSend }
+
+    // Image-only send on non-vision model
+    store.attachImageFiles([imgURL])
+    let staged = try #require(store.draftAttachments.first)
+    store.send()
+    let userMsgId = try #require(store.session.messages.last?.id)
+    bridge.send(try #require(store.fixtureCommands.last))
+
+    try await waitForHistoryCondition { store.session.failed && store.session.canInteract }
+    #expect(store.session.canRetry)
+    #expect(store.session.notice.localizedCaseInsensitiveContains("vision-capable"))
+    #expect(store.session.notice.localizedCaseInsensitiveContains("retry"))
+    #expect(log.all().count == 1)
+    let cid = try #require(store.session.conversationId)
+    #expect(StateStore.loadAttachmentData(conversationId: cid, attachment: staged.metadata, stateURL: stateURL, env: [:]) == staged.data)
+
+    // Switch to vision-capable model and click Retry
+    store.selectModel("openai/gpt-4.1-mini")
+    bridge.send(try #require(store.fixtureCommands.last))
+    try await waitForHistoryCondition { store.session.selectedModel == "openai/gpt-4.1-mini" && store.session.canInteract }
+    #expect(store.session.canRetry)
+
+    store.retry()
+    let retryExecutionID = try #require(store.session.executionID)
+    let retryCmd = try #require(store.fixtureCommands.last)
+    #expect(retryCmd == .retry(itemId: userMsgId, executionID: retryExecutionID))
+    bridge.send(retryCmd)
+
+    try await waitForHistoryCondition {
+        store.session.canInteract && store.session.messages.contains(where: { $0.role == "assistant" && $0.text == "Got it." })
+    }
+
+    #expect(!store.session.canRetry)
+    #expect(store.session.messages.count == 2)
+    #expect(store.session.messages[0].id == userMsgId)
+    #expect(store.session.messages[0].text.isEmpty)
+    #expect(store.session.messages[0].attachments == [staged.metadata])
+
+    let allPayloads = log.all()
+    #expect(allPayloads.count == 2)
+    #expect(allPayloads[1]["model"] as? String == "openai/gpt-4.1-mini")
+    let retryMessages = try #require(allPayloads[1]["messages"] as? [[String: Any]])
+    let retryUserMessages = retryMessages.filter { ($0["role"] as? String) == "user" }
+    #expect(retryUserMessages.count == 1)
+    let parts = try #require(retryUserMessages[0]["content"] as? [[String: Any]])
+    #expect(parts.count == 1)
+    #expect(parts[0]["type"] as? String == "image_url")
+
+    let saved = try #require(StateStore.load(from: stateURL))
+    #expect(saved.messages == store.session.messages)
+}
+
+@Test @MainActor func bridgeAndStoreStopDuringImageTurnPreservesSubmittedMessageAndPersistedAttachments() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("speedchat-bridge-stop-img-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let stateURL = dir.appendingPathComponent("state.json")
+    let configURL = dir.appendingPathComponent("openrouter.json")
+    try OpenRouterClient.saveConfig(
+        key: "sk-or-test-key",
+        models: [ChatModel(model: "openai/gpt-4.1-mini", displayName: "GPT-4.1 Mini")],
+        to: configURL
+    )
+    let imgURL = dir.appendingPathComponent("screen.png")
+    try makeTestPNG(width: 40, height: 30, transparent: false).write(to: imgURL)
+
+    let (replyStream, replySink) = AsyncThrowingStream<String, Error>.makeStream()
+    let fetch: OpenRouterFetch = { _ in
+        OpenRouterHTTPResponse(statusCode: 200, lines: replyStream)
+    }
+
+    let bridge = BridgeProcess()
+    let store = ChatStore()
+    store.fixtureMode = true
+    store.stateURL = stateURL
+
+    let (events, sink) = AsyncStream<BridgeEvent>.makeStream()
+    bridge.start(
+        options: ChatClientOptions(
+            openRouterFetch: fetch,
+            openRouterConfigURL: configURL,
+            stateURL: stateURL,
+            env: [:]
+        ),
+        onEvent: { sink.yield($0) }
+    )
+    let forward = Task { @MainActor in
+        for await event in events {
+            store.receive(event)
+        }
+    }
+    defer {
+        replySink.finish()
+        forward.cancel()
+        sink.finish()
+        bridge.close()
+    }
+
+    try await waitForHistoryCondition { store.session.canSend }
+
+    store.draft = "Check this UI"
+    store.attachImageFiles([imgURL])
+    let staged = try #require(store.draftAttachments.first)
+    store.send()
+    let userMsgId = try #require(store.session.messages.last?.id)
+    bridge.send(try #require(store.fixtureCommands.last))
+
+    replySink.yield(#"data: {"choices":[{"delta":{"content":"Analyzing…"}}]}"#)
+    try await waitForHistoryCondition {
+        store.session.messages.contains(where: { $0.role == "assistant" && $0.text == "Analyzing…" })
+    }
+
+    store.interrupt()
+    bridge.send(try #require(store.fixtureCommands.last))
+    try await waitForHistoryCondition { store.session.canSend }
+
+    #expect(!store.session.canRetry)
+    #expect(store.session.messages.count == 2)
+    #expect(store.session.messages[0].id == userMsgId)
+    #expect(store.session.messages[0].text == "Check this UI")
+    #expect(store.session.messages[0].attachments == [staged.metadata])
+    #expect(store.session.messages[1].text == "Analyzing…")
+
+    let cid = try #require(store.session.conversationId)
+    #expect(StateStore.loadAttachmentData(conversationId: cid, attachment: staged.metadata, stateURL: stateURL, env: [:]) == staged.data)
+    let saved = try #require(StateStore.load(from: stateURL))
+    #expect(saved.messages == store.session.messages)
+}
+
