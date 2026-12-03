@@ -8,13 +8,7 @@ struct ComposerDraft: Equatable {
  var isEmpty:Bool {text.isEmpty && attachments.isEmpty}
 }
 
-struct LightboxImage: Equatable {
- let id:String
- let data:Data
- let mediaType:String
- let width:Int
- let height:Int
-}
+typealias LightboxImage = DraftImageAttachment
 
 enum DropTargetSource: Hashable {
  case panel
@@ -85,7 +79,7 @@ enum DropTargetSource: Hashable {
  private func resetDeletedActiveConversationIfNeeded() {
   guard activeConversationDeletedInHistory else {return}
   activeConversationDeletedInHistory=false
-  draft="";draftAttachments=[];attachmentNotice=nil;blankDraft=ComposerDraft();followBottom=true
+  applyDraft(ComposerDraft());blankDraft=ComposerDraft();followBottom=true
   if session.conversationId != nil || !session.messages.isEmpty {
    let event=session.phase == .unconfigured
     ? BridgeEvent(type:"unconfigured",conversationId:nil,messages:[],models:[],model:session.selectedModel,notice:session.notice,clearedActiveConversation:true)
@@ -158,7 +152,7 @@ enum DropTargetSource: Hashable {
    pendingAttachmentData.removeAll()
    if event.clearedActiveConversation == true {
     if let oldId=session.conversationId {draftsByConversation.removeValue(forKey:oldId)}
-    draft="";draftAttachments=[];attachmentNotice=nil;lightboxImage=nil;blankDraft=ComposerDraft();followBottom=true;activeConversationDeletedInHistory=false
+    applyDraft(ComposerDraft());lightboxImage=nil;blankDraft=ComposerDraft();followBottom=true;activeConversationDeletedInHistory=false
    } else if event.conversationId == nil {
     activeConversationDeletedInHistory=false
    }
@@ -210,21 +204,19 @@ enum DropTargetSource: Hashable {
    blankDraft=snapshot
   }
  }
- func attachImageFiles(_ urls:[URL]) {
-  guard !urls.isEmpty else {return}
-  let result=ImageAttachmentNormalizer.normalizeBatch(fileURLs:urls,existingCount:draftAttachments.count)
+ private func applyBatchResult(_ result:ImageAttachmentBatchResult) {
   if !result.accepted.isEmpty {
    draftAttachments.append(contentsOf:result.accepted)
   }
   attachmentNotice=result.notice
  }
+ func attachImageFiles(_ urls:[URL]) {
+  guard !urls.isEmpty else {return}
+  applyBatchResult(ImageAttachmentNormalizer.normalizeBatch(fileURLs:urls,existingCount:draftAttachments.count))
+ }
  func attachImageData(_ items:[Data]) {
   guard !items.isEmpty else {return}
-  let result=ImageAttachmentNormalizer.normalizeBatch(dataItems:items,existingCount:draftAttachments.count)
-  if !result.accepted.isEmpty {
-   draftAttachments.append(contentsOf:result.accepted)
-  }
-  attachmentNotice=result.notice
+  applyBatchResult(ImageAttachmentNormalizer.normalizeBatch(dataItems:items,existingCount:draftAttachments.count))
  }
  func attachPasteboardPayload(_ payload:PasteboardImagePayload) {
   guard !payload.isEmpty else {return}
@@ -249,10 +241,7 @@ enum DropTargetSource: Hashable {
    skippedOversized:fileResult.skippedOversized+dataResult.skippedOversized,
    skippedOverLimit:fileResult.skippedOverLimit+dataResult.skippedOverLimit
   )
-  if !combined.accepted.isEmpty {
-   draftAttachments.append(contentsOf:combined.accepted)
-  }
-  attachmentNotice=combined.notice
+  applyBatchResult(combined)
  }
  func setDropTargeted(_ targeted:Bool,source:DropTargetSource) {
   if targeted {
@@ -296,23 +285,17 @@ enum DropTargetSource: Hashable {
  }
  func openLightbox(draftAttachment:DraftImageAttachment) {
   guard NSImage(data:draftAttachment.data) != nil else {return}
-  lightboxImage=LightboxImage(
-   id:draftAttachment.id,
-   data:draftAttachment.data,
-   mediaType:draftAttachment.mediaType,
-   width:draftAttachment.width,
-   height:draftAttachment.height
-  )
+  lightboxImage=draftAttachment
  }
  @discardableResult
  func openLightbox(attachment:ImageAttachment) -> Bool {
   guard let data=loadAttachmentData(for:attachment),NSImage(data:data) != nil else {return false}
   lightboxImage=LightboxImage(
    id:attachment.id,
-   data:data,
    mediaType:attachment.mediaType,
    width:attachment.width,
-   height:attachment.height
+   height:attachment.height,
+   data:data
   )
   return true
  }
@@ -335,7 +318,7 @@ enum DropTargetSource: Hashable {
         let executionID=session.executionID else {return}
   for item in staged {pendingAttachmentData[item.id]=item.data}
   if let cid=session.conversationId {draftsByConversation.removeValue(forKey:cid)} else {blankDraft=ComposerDraft()}
-  draft="";draftAttachments=[];attachmentNotice=nil;lightboxImage=nil;followBottom=true
+  applyDraft(ComposerDraft());lightboxImage=nil;followBottom=true
   command(.send(text:text,attachments:staged,itemId:id,executionID:executionID))
  }
  func newChat() {
@@ -345,7 +328,7 @@ enum DropTargetSource: Hashable {
    if snapshot.isEmpty {draftsByConversation.removeValue(forKey:cid)}
    else {draftsByConversation[cid]=snapshot}
   }
-  blankDraft=ComposerDraft();draft="";draftAttachments=[];attachmentNotice=nil;lightboxImage=nil;pendingAttachmentData.removeAll()
+  blankDraft=ComposerDraft();applyDraft(ComposerDraft());lightboxImage=nil;pendingAttachmentData.removeAll()
   showingHistory=false;historyQuery="";pendingDeleteEntry=nil;activeConversationDeletedInHistory=false;followBottom=true;command(.newChat)
  }
  func clearScrollTarget() {
@@ -456,7 +439,7 @@ enum DropTargetSource: Hashable {
   draftsByConversation.removeValue(forKey:entry.id)
   let deletingActive=entry.id == session.conversationId
   if deletingActive {
-   draft="";draftAttachments=[];attachmentNotice=nil;blankDraft=ComposerDraft();pendingAttachmentData.removeAll();activeConversationDeletedInHistory=true
+   applyDraft(ComposerDraft());blankDraft=ComposerDraft();pendingAttachmentData.removeAll();activeConversationDeletedInHistory=true
   }
   if bridge != nil || fixtureMode {
    command(.deleteConversation(conversationId:entry.id,query:historyQuery))
@@ -495,7 +478,7 @@ enum DropTargetSource: Hashable {
   pendingDeleteEntry=nil
   activeConversationDeletedInHistory=false
   draftsByConversation.removeAll()
-  draft="";draftAttachments=[];attachmentNotice=nil;blankDraft=ComposerDraft();pendingAttachmentData.removeAll()
+  applyDraft(ComposerDraft());blankDraft=ComposerDraft();pendingAttachmentData.removeAll()
   if bridge != nil || fixtureMode {
    command(.clearHistory)
   } else {

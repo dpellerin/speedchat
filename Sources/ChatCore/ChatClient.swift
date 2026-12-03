@@ -443,6 +443,32 @@ public final class ChatClient: @unchecked Sendable {
         }
     }
 
+    private func beginExecutionLocked(
+        executionID: UUID,
+        prepare: () throws -> Void
+    ) throws {
+        try requireOpen()
+        try ensureIdleLocked()
+        let key = openRouterConfig.key
+        guard !key.isEmpty else {
+            throw NSError(domain: "SpeedChat.Client", code: 7, userInfo: [
+                NSLocalizedDescriptionKey: "OpenRouter API key is required. Add your key in SpeedChat Settings.",
+            ])
+        }
+        guard !model.isEmpty else {
+            throw NSError(domain: "SpeedChat.Client", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Chat is not ready.",
+            ])
+        }
+        try prepare()
+        activeExecution = ActiveExecution(
+            id: executionID,
+            pendingSend: PendingSend(model: model, openRouterKey: key),
+            openRouter: OpenRouterReply()
+        )
+        resetCitationStateLocked()
+    }
+
     /// Register a Send before scheduling provider work, so Stop can settle it immediately.
     public func acceptSend(
         _ text: String,
@@ -451,47 +477,33 @@ public final class ChatClient: @unchecked Sendable {
         executionID: UUID
     ) throws {
         try sync {
-            try requireOpen()
-            try ensureIdleLocked()
-            let key = openRouterConfig.key
-            guard !key.isEmpty else {
-                throw NSError(domain: "SpeedChat.Client", code: 7, userInfo: [
-                    NSLocalizedDescriptionKey: "OpenRouter API key is required. Add your key in SpeedChat Settings.",
-                ])
-            }
-            guard !model.isEmpty else {
-                throw NSError(domain: "SpeedChat.Client", code: 6, userInfo: [
-                    NSLocalizedDescriptionKey: "Chat is not ready.",
-                ])
-            }
-            var savedAttachments = [ImageAttachment]()
-            if !attachments.isEmpty {
-                let cid = conversation.conversationId ?? UUID().uuidString.lowercased()
-                conversation.conversationId = cid
-                savedAttachments.reserveCapacity(attachments.count)
-                for item in attachments {
-                    let saved = try StateStore.saveAttachment(
-                        item,
-                        conversationId: cid,
-                        stateURL: options.stateURL,
-                        env: options.env
-                    )
-                    savedAttachments.append(saved)
+            var user: ChatMessage?
+            try beginExecutionLocked(executionID: executionID) {
+                var savedAttachments = [ImageAttachment]()
+                if !attachments.isEmpty {
+                    let cid = conversation.conversationId ?? UUID().uuidString.lowercased()
+                    conversation.conversationId = cid
+                    savedAttachments.reserveCapacity(attachments.count)
+                    for item in attachments {
+                        let saved = try StateStore.saveAttachment(
+                            item,
+                            conversationId: cid,
+                            stateURL: options.stateURL,
+                            env: options.env
+                        )
+                        savedAttachments.append(saved)
+                    }
                 }
+                user = ChatMessage(
+                    id: userMessageId,
+                    role: "user",
+                    text: text,
+                    attachments: savedAttachments
+                )
             }
-            let user = ChatMessage(
-                id: userMessageId,
-                role: "user",
-                text: text,
-                attachments: savedAttachments
-            )
-            activeExecution = ActiveExecution(
-                id: executionID,
-                pendingSend: PendingSend(model: model, openRouterKey: key),
-                openRouter: OpenRouterReply()
-            )
-            resetCitationStateLocked()
-            conversation.messages.append(user)
+            if let user {
+                conversation.messages.append(user)
+            }
         }
     }
 
@@ -508,31 +520,14 @@ public final class ChatClient: @unchecked Sendable {
     /// Register an in-place Retry for an existing failed user message without duplicating it.
     public func acceptRetry(userMessageId: String, executionID: UUID) throws {
         try sync {
-            try requireOpen()
-            try ensureIdleLocked()
-            let key = openRouterConfig.key
-            guard !key.isEmpty else {
-                throw NSError(domain: "SpeedChat.Client", code: 7, userInfo: [
-                    NSLocalizedDescriptionKey: "OpenRouter API key is required. Add your key in SpeedChat Settings.",
-                ])
+            try beginExecutionLocked(executionID: executionID) {
+                guard conversation.messages.last?.id == userMessageId,
+                      conversation.messages.last?.role == "user" else {
+                    throw NSError(domain: "SpeedChat.Client", code: 14, userInfo: [
+                        NSLocalizedDescriptionKey: "There is no failed message to retry.",
+                    ])
+                }
             }
-            guard !model.isEmpty else {
-                throw NSError(domain: "SpeedChat.Client", code: 6, userInfo: [
-                    NSLocalizedDescriptionKey: "Chat is not ready.",
-                ])
-            }
-            guard conversation.messages.last?.id == userMessageId,
-                  conversation.messages.last?.role == "user" else {
-                throw NSError(domain: "SpeedChat.Client", code: 14, userInfo: [
-                    NSLocalizedDescriptionKey: "There is no failed message to retry.",
-                ])
-            }
-            activeExecution = ActiveExecution(
-                id: executionID,
-                pendingSend: PendingSend(model: model, openRouterKey: key),
-                openRouter: OpenRouterReply()
-            )
-            resetCitationStateLocked()
         }
     }
 

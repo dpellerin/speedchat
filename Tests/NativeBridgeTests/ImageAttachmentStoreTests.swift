@@ -462,13 +462,7 @@ private func makeTestPNG(width: Int = 40, height: Int = 30, transparent: Bool = 
     store.attachImageFiles([img1URL])
     let staged = try #require(store.draftAttachments.first)
     store.openLightbox(draftAttachment: staged)
-    #expect(store.lightboxImage == LightboxImage(
-        id: staged.id,
-        data: staged.data,
-        mediaType: staged.mediaType,
-        width: staged.width,
-        height: staged.height
-    ))
+    #expect(store.lightboxImage == staged)
 
     // Dismissing lightbox clears it and refocuses composer
     let focusBeforeDismiss = store.focusToken
@@ -489,10 +483,10 @@ private func makeTestPNG(width: Int = 40, height: Int = 30, transparent: Bool = 
     #expect(store.openLightbox(attachment: savedMeta))
     #expect(store.lightboxImage == LightboxImage(
         id: savedMeta.id,
-        data: normalizedSaved.data,
         mediaType: savedMeta.mediaType,
         width: savedMeta.width,
-        height: savedMeta.height
+        height: savedMeta.height,
+        data: normalizedSaved.data
     ))
 
     // Hiding panel clears lightbox
@@ -577,5 +571,68 @@ private func makeTestPNG(width: Int = 40, height: Int = 30, transparent: Bool = 
     let allMissing = ChatMessage(id: "u4", role: "user", text: "", attachments: [missingAtt])
     #expect(!NativeActions.copyMessage(allMissing, loadAttachmentData: loader, to: pasteboard))
     #expect(pasteboard.string == "keep me")
+}
+
+@Test @MainActor func bridgeAcceptSendFailureDoesNotLeaveCanRetryEnabled() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("speedchat-acceptsend-fail-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let stateURL = dir.appendingPathComponent("state.json")
+    let configURL = dir.appendingPathComponent("openrouter.json")
+    try OpenRouterClient.saveConfig(
+        key: "sk-or-test-key",
+        models: [ChatModel(model: "openai/gpt-4.1-mini", displayName: "GPT-4.1 Mini")],
+        to: configURL
+    )
+    let imgURL = dir.appendingPathComponent("blocked.png")
+    try makeTestPNG(width: 32, height: 32, transparent: false).write(to: imgURL)
+
+    // Block attachment persistence by placing a regular file where the attachments directory belongs
+    let attachmentsBlocker = StateStore.attachmentsDirectory(stateURL: stateURL)
+    try Data("not-a-directory".utf8).write(to: attachmentsBlocker)
+
+    let fetch: OpenRouterFetch = { _ in
+        Issue.record("Provider should not be called when acceptSend fails")
+        throw CancellationError()
+    }
+
+    let bridge = BridgeProcess()
+    let store = ChatStore()
+    store.fixtureMode = true
+    store.stateURL = stateURL
+
+    let (events, sink) = AsyncStream<BridgeEvent>.makeStream()
+    bridge.start(
+        options: ChatClientOptions(
+            openRouterFetch: fetch,
+            openRouterConfigURL: configURL,
+            stateURL: stateURL,
+            env: [:]
+        ),
+        onEvent: { sink.yield($0) }
+    )
+    let forward = Task { @MainActor in
+        for await event in events {
+            store.receive(event)
+        }
+    }
+    defer {
+        forward.cancel()
+        sink.finish()
+        bridge.close()
+    }
+
+    try await waitForHistoryCondition { store.session.canSend }
+
+    store.draft = "Should fail to persist attachment"
+    store.attachImageFiles([imgURL])
+    store.send()
+    bridge.send(try #require(store.fixtureCommands.last))
+
+    try await waitForHistoryCondition { store.session.failed && store.session.canInteract }
+    #expect(!store.session.canRetry)
+    #expect(store.session.failedUserMessageId == nil)
+    #expect(store.session.messages.isEmpty)
 }
 
