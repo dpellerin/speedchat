@@ -1,6 +1,6 @@
 # SpeedChat
 
-SpeedChat is a native macOS quick-chat panel for conversations with OpenAI and OpenRouter models.
+SpeedChat is a native macOS quick-chat panel for conversations with OpenRouter models.
 
 ## Language
 
@@ -10,14 +10,18 @@ SpeedChat is a native macOS quick-chat panel for conversations with OpenAI and O
 The keyboard-summoned window that shows either the active conversation (model picker, transcript, and composer) or History in place. An in-progress response can continue while the panel is hidden.
 
 **Composer**:
-The text entry area where the user writes and sends a message.
+The entry area where the user writes text, attaches images, and sends a message.
 
 **Draft**:
-The unsent text in the composer, preserved per conversation while the app is running.
+The unsent text and image attachments in the composer, preserved per conversation while the app is running.
+
+**Image attachment**:
+An image included with a user message, either staged in a draft or saved with a conversation.
+_Avoid_: file attachment, upload, media
 
 **Conversation**:
-The user's ongoing exchange with SpeedChat. It can continue across model and provider switches and can be reopened from saved messages if its Codex thread is unavailable.
-_Avoid_: Codex thread, session, discussion
+The user's ongoing exchange with SpeedChat. It can continue across model switches and reopen from saved messages.
+_Avoid_: thread, session, discussion
 
 **Saved conversation**:
 SpeedChat's local record of a conversation with at least one message. Its messages are the primary record when the conversation is reopened.
@@ -44,28 +48,13 @@ The action that ends a turn’s response and keeps the submitted message in the 
 **New Chat**:
 The action that starts a fresh conversation with an empty transcript and carries over the selected model.
 
-### Providers and models
-
-**Provider**:
-A service SpeedChat uses to get model responses. The model picker groups its choices under OpenAI and OpenRouter.
+### Models
 
 **Model catalog**:
-The available model choices in the picker, drawn from the connected Codex installation and the configured OpenRouter model list.
+The available model choices in the picker, drawn from the configured OpenRouter model list.
 
 **Selected model**:
-The model checked in the picker and requested for the next turn.
-
-**Active model**:
-The model shown in the panel header for the response. It can differ from the selected model when OpenAI reroutes the turn.
-
-**Codex thread**:
-The OpenAI-side record SpeedChat uses to continue a conversation through Codex. A conversation can have a Codex thread while an OpenRouter model is selected.
-
-**Standalone OpenRouter**:
-Using SpeedChat with OpenRouter while Codex is unavailable.
-
-**Codex handoff**:
-Continuing a standalone OpenRouter conversation on an OpenAI model by carrying its prior messages into a new Codex thread.
+The model checked in the picker, shown in the panel header, and requested for the next turn.
 
 ### Search and follow-ups
 
