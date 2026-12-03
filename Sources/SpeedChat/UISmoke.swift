@@ -543,6 +543,70 @@ extension AppDelegate {
     let hasUnavailableLabel=self.store.fixtureUnavailableAttachmentIds.contains(missingAttachment.id) || (self.panel.map {accessibleElements($0)} ?? []).contains {el in
      [el.accessibilityLabel(),el.accessibilityTitle(),el.accessibilityValue() as? String].compactMap{$0}.contains("Image unavailable")
     }
+    // In-panel image lightbox & Copy checks (#42)
+    @MainActor func findLightboxBackdrops(_ view:NSView)->[LightboxBackdropNSView] {
+     var found=[LightboxBackdropNSView]()
+     if let backdrop=view as? LightboxBackdropNSView {found.append(backdrop)}
+     for sub in view.subviews {found += findLightboxBackdrops(sub)}
+     return found
+    }
+    var draftLightboxOpened=false
+    var draftLightboxEscDismissed=false
+    if let stagedDraft=self.store.draftAttachments.first {
+     self.store.openLightbox(draftAttachment:stagedDraft)
+     try? await Task.sleep(for:.milliseconds(150))
+     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+     let backdrops=self.panel.contentView.map(findLightboxBackdrops) ?? []
+     let extraWindows=NSApp.windows.filter{$0 !== self.panel && $0.isVisible}
+     draftLightboxOpened=self.store.lightboxImage?.id == stagedDraft.id &&
+      backdrops.first?.attachmentId == stagedDraft.id &&
+      extraWindows.isEmpty && self.panel.isKeyWindow
+     if let content=self.panel.contentView,let bitmap=content.bitmapImageRepForCachingDisplay(in:content.bounds) {
+      content.cacheDisplay(in:content.bounds,to:bitmap)
+      try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/lightbox-panel.png"))
+     }
+     let escConsumed:Bool={
+      guard let esc=NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,windowNumber:self.panel.windowNumber,context:nil,characters:"\u{1b}",charactersIgnoringModifiers:"\u{1b}",isARepeat:false,keyCode:53) else {return false}
+      return self.handlePanelKeyDown(esc) == nil
+     }()
+     try? await Task.sleep(for:.milliseconds(150))
+     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+     let backdropsAfterEsc=self.panel.contentView.map(findLightboxBackdrops) ?? []
+     let composerAfterLightboxEsc=self.panel.contentView.flatMap(composerIn)
+     draftLightboxEscDismissed=escConsumed && self.store.lightboxImage == nil &&
+      backdropsAfterEsc.isEmpty && self.panel.isVisible && self.panel.isKeyWindow &&
+      composerAfterLightboxEsc != nil && self.panel.firstResponder === composerAfterLightboxEsc
+    }
+    let transcriptLightboxOpened=self.store.openLightbox(attachment:validSavedAttachment)
+    try? await Task.sleep(for:.milliseconds(150))
+    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+    let transcriptBackdrops=self.panel.contentView.map(findLightboxBackdrops) ?? []
+    let transcriptLightboxMounted=transcriptLightboxOpened && transcriptBackdrops.first?.attachmentId == validSavedAttachment.id
+    if let backdrop=transcriptBackdrops.first,
+       let click=NSEvent.mouseEvent(with:.leftMouseDown,location:NSPoint(x:8,y:8),modifierFlags:[],timestamp:0,windowNumber:self.panel.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:1) {
+     backdrop.mouseDown(with:click)
+    }
+    try? await Task.sleep(for:.milliseconds(100))
+    self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
+    let transcriptLightboxBackdropDismissed=self.store.lightboxImage == nil &&
+     (self.panel.contentView.map(findLightboxBackdrops) ?? []).isEmpty
+    check("In-panel image lightbox opens for composer and transcript thumbnails without extra windows and dismisses on Esc or outside click",
+          draftLightboxOpened && draftLightboxEscDismissed && transcriptLightboxMounted && transcriptLightboxBackdropDismissed)
+
+    let savedCopyClipboard=NSPasteboard.general.string(forType:.string)
+    let textWithImageMsg=ChatMessage(id:"u-copy-text",role:"user",text:"Here is a screenshot.",attachments:[validSavedAttachment])
+    let imageOnlyMsg=ChatMessage(id:"u-copy-img",role:"user",text:"",attachments:[validSavedAttachment])
+    let copiedTextOK=NativeActions.copyMessage(textWithImageMsg,loadAttachmentData:{self.store.loadAttachmentData(for:$0)}) &&
+     NSPasteboard.general.string(forType:.string) == "Here is a screenshot." &&
+     NSPasteboard.general.data(forType:.png) == nil
+    let copiedImageOK=NativeActions.copyMessage(imageOnlyMsg,loadAttachmentData:{self.store.loadAttachmentData(for:$0)}) &&
+     NSPasteboard.general.string(forType:.string) == nil &&
+     NSPasteboard.general.data(forType:.png) != nil &&
+     NSImage(pasteboard:.general) != nil
+    if let savedCopyClipboard {NativeActions.copy(savedCopyClipboard)} else {NSPasteboard.general.clearContents()}
+    check("Message Copy button copies text when present and copies first image for image-only user messages",
+          copiedTextOK && copiedImageOK)
+
     let beforeSendCount=self.store.fixtureCommands.count
     self.store.send()
     let sentImageOnly:Bool={
