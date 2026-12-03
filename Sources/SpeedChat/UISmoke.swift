@@ -556,6 +556,93 @@ extension AppDelegate {
           attachButtonReady && stagedAndNoticed && sentImageOnly)
     check("Transcript renders missing image attachment as Image unavailable placeholder",hasUnavailableLabel)
 
+    // Paste (⌘V) precedence & drag-and-drop staging smoke checks (#38)
+    @MainActor func findComposerTextView(_ view:NSView)->ComposerTextView? {
+     if let tv=view as? ComposerTextView {return tv}
+     for sub in view.subviews {if let found=findComposerTextView(sub) {return found}}
+     return nil
+    }
+    let smokePNGData=(try? Data(contentsOf:smokePNGURL)) ?? Data()
+    self.store.draft=""
+    self.store.draftAttachments=[]
+    self.store.attachmentNotice=nil
+    try? await Task.sleep(for:.milliseconds(50))
+    self.panel.contentView?.layoutSubtreeIfNeeded()
+
+    let composerTextView=self.panel.contentView.flatMap(findComposerTextView)
+    let savedPasteboardString=NSPasteboard.general.string(forType:.string)
+    var pasteImageOverCompanionOK=false
+    var pasteFinderFileOverNameOK=false
+    var pastePlainTextFallbackOK=false
+    if let composerTextView,!smokePNGData.isEmpty {
+     let pb=NSPasteboard.general
+     let pasteMenuItem=NSMenuItem(title:"Paste",action:#selector(NSText.paste(_:)),keyEquivalent:"v")
+
+     // 1. Clipboard image data + companion browser URL/text -> attaches image without pasting text
+     pb.clearContents()
+     let browserItem=NSPasteboardItem()
+     browserItem.setData(smokePNGData,forType:.png)
+     browserItem.setString("https://example.com/smoke.png",forType:.URL)
+     browserItem.setString("https://example.com/smoke.png",forType:.string)
+     pb.writeObjects([browserItem])
+     let validatesImagePaste=composerTextView.validateUserInterfaceItem(pasteMenuItem)
+     composerTextView.paste(nil)
+     try? await Task.sleep(for:.milliseconds(50))
+     pasteImageOverCompanionOK=validatesImagePaste && self.store.draftAttachments.count == 1 && composerTextView.string.isEmpty && self.store.draft.isEmpty
+
+     // 2. Finder-copied image file URL + companion filename -> attaches image without pasting filename
+     pb.clearContents()
+     let finderItem=NSPasteboardItem()
+     finderItem.setString(smokePNGURL.absoluteString,forType:.fileURL)
+     finderItem.setString("smoke.png",forType:.string)
+     pb.writeObjects([finderItem])
+     composerTextView.paste(nil)
+     try? await Task.sleep(for:.milliseconds(50))
+     pasteFinderFileOverNameOK=self.store.draftAttachments.count == 2 && composerTextView.string.isEmpty && self.store.draft.isEmpty
+
+     // 3. Plain text clipboard -> delegates to super.paste and inserts text normally
+     pb.clearContents()
+     pb.setString("Pasted plain text",forType:.string)
+     composerTextView.paste(nil)
+     try? await Task.sleep(for:.milliseconds(50))
+     pastePlainTextFallbackOK=composerTextView.string == "Pasted plain text" && self.store.draftAttachments.count == 2
+
+     pb.clearContents()
+     if let savedPasteboardString {pb.setString(savedPasteboardString,forType:.string)}
+    }
+    check("Composer paste: prioritizes clipboard image data and Finder image URL over companion text",
+          pasteImageOverCompanionOK && pasteFinderFileOverNameOK)
+    check("Composer paste: falls through to plain text when clipboard has no image",
+          pastePlainTextFallbackOK)
+
+    self.store.draft=""
+    self.store.draftAttachments=[]
+    self.store.attachmentNotice=nil
+    var panelDropOK=false
+    var composerDropOK=false
+    if let panelDropView=self.panel.contentView as? PanelDropHostingView<PanelView>,
+       let composerTextView,!smokePNGData.isEmpty {
+     let dropImgItem=NSPasteboardItem()
+     dropImgItem.setString(smokePNGURL.absoluteString,forType:.fileURL)
+     let dropBadItem=NSPasteboardItem()
+     dropBadItem.setString(smokeBadURL.absoluteString,forType:.fileURL)
+
+     let panelEntered=panelDropView.handleDropEntered(items:[dropImgItem,dropBadItem]) == .copy && self.store.isDropTargeted
+     let panelPerformed=panelDropView.handlePerformDrop(items:[dropImgItem,dropBadItem])
+     panelDropOK=panelEntered && panelPerformed && !self.store.isDropTargeted && self.store.draftAttachments.count == 1 && (self.store.attachmentNotice?.contains("unsupported") == true)
+
+     let dropDataItem=NSPasteboardItem()
+     dropDataItem.setData(smokePNGData,forType:.png)
+     let composerEntered=composerTextView.handleDropEntered(items:[dropDataItem]) == .copy && self.store.isDropTargeted
+     let composerPerformed=composerTextView.handlePerformDrop(items:[dropDataItem])
+     composerDropOK=composerEntered && composerPerformed && !self.store.isDropTargeted && self.store.draftAttachments.count == 2
+    }
+    self.store.draft=""
+    self.store.draftAttachments=[]
+    self.store.attachmentNotice=nil
+    check("Panel and composer drag-and-drop stage valid images, toggle drop feedback, and show skip notice for mixed drops",
+          panelDropOK && composerDropOK)
+
     let linkFixtures=[
      ("single-line","Read the [example source](https://example.com) here."),
      ("wrapped","A **bold** introduction with *emphasis* and `inline code` before a link. "+String(repeating:"More prose before the source. ",count:6)+"[A long example source label that wraps across multiple lines and keeps every visible word clickable](https://example.com)"),

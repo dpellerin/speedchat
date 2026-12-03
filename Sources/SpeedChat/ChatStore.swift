@@ -8,11 +8,17 @@ struct ComposerDraft: Equatable {
  var isEmpty:Bool {text.isEmpty && attachments.isEmpty}
 }
 
+enum DropTargetSource: Hashable {
+ case panel
+ case composer
+}
+
 @MainActor final class ChatStore: ObservableObject {
  @Published var session=ChatSession()
  @Published var draft=""
  @Published var draftAttachments=[DraftImageAttachment]()
  @Published var attachmentNotice:String?
+ @Published var isDropTargeted=false
  @Published var composerHeight:CGFloat=48
  @Published var focusToken=0
  @Published var followBottom=true
@@ -29,6 +35,7 @@ struct ComposerDraft: Equatable {
  var hasActiveHistoryQuery:Bool {!historyQuery.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
  var canSendDraft:Bool {session.canSend && (!draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)}
  private var activeConversationDeletedInHistory=false
+ private var activeDropSources=Set<DropTargetSource>()
  private var draftsByConversation=[String:ComposerDraft]()
  private var blankDraft=ComposerDraft()
  private var pendingAttachmentData=[String:Data]()
@@ -62,7 +69,7 @@ struct ComposerDraft: Equatable {
   if !showingHistory {focusToken += 1}
  }
  func hide() {
-  showingHistory=false;historyQuery="";pendingDeleteEntry=nil
+  showingHistory=false;historyQuery="";pendingDeleteEntry=nil;clearDropTarget()
   resetDeletedActiveConversationIfNeeded()
   hiddenAt=Date();scheduleIdle()
  }
@@ -206,6 +213,51 @@ struct ComposerDraft: Equatable {
   }
   attachmentNotice=result.notice
  }
+ func attachPasteboardPayload(_ payload:PasteboardImagePayload) {
+  guard !payload.isEmpty else {return}
+  if payload.imageData.isEmpty {
+   attachImageFiles(payload.fileURLs)
+   return
+  }
+  if payload.fileURLs.isEmpty {
+   attachImageData(payload.imageData)
+   return
+  }
+  let existing=draftAttachments.count
+  let fileResult=ImageAttachmentNormalizer.normalizeBatch(fileURLs:payload.fileURLs,existingCount:existing)
+  let dataResult=ImageAttachmentNormalizer.normalizeBatch(
+   dataItems:payload.imageData,
+   existingCount:existing+fileResult.accepted.count
+  )
+  let combined=ImageAttachmentBatchResult(
+   accepted:fileResult.accepted+dataResult.accepted,
+   skippedUnsupported:fileResult.skippedUnsupported+dataResult.skippedUnsupported,
+   skippedCorrupt:fileResult.skippedCorrupt+dataResult.skippedCorrupt,
+   skippedOversized:fileResult.skippedOversized+dataResult.skippedOversized,
+   skippedOverLimit:fileResult.skippedOverLimit+dataResult.skippedOverLimit
+  )
+  if !combined.accepted.isEmpty {
+   draftAttachments.append(contentsOf:combined.accepted)
+  }
+  attachmentNotice=combined.notice
+ }
+ func setDropTargeted(_ targeted:Bool,source:DropTargetSource) {
+  if targeted {
+   activeDropSources.insert(source)
+  } else {
+   activeDropSources.remove(source)
+  }
+  let next = !activeDropSources.isEmpty
+  if isDropTargeted != next {
+   isDropTargeted=next
+  }
+ }
+ func clearDropTarget() {
+  activeDropSources.removeAll()
+  if isDropTargeted {
+   isDropTargeted=false
+  }
+ }
  func attachImagesFromFilePicker() {
   if let pickImageFiles {
    attachImageFiles(pickImageFiles())
@@ -267,6 +319,7 @@ struct ComposerDraft: Equatable {
  func openHistory() {
   guard session.canOpenHistory else {return}
   clearScrollTarget()
+  clearDropTarget()
   showingHistory=true
   historyQuery=""
   pendingDeleteEntry=nil
