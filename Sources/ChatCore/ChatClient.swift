@@ -505,6 +505,43 @@ public final class ChatClient: @unchecked Sendable {
         try await startSend(executionID: executionID)
     }
 
+    /// Register an in-place Retry for an existing failed user message without duplicating it.
+    public func acceptRetry(userMessageId: String, executionID: UUID) throws {
+        try sync {
+            try requireOpen()
+            try ensureIdleLocked()
+            let key = openRouterConfig.key
+            guard !key.isEmpty else {
+                throw NSError(domain: "SpeedChat.Client", code: 7, userInfo: [
+                    NSLocalizedDescriptionKey: "OpenRouter API key is required. Add your key in SpeedChat Settings.",
+                ])
+            }
+            guard !model.isEmpty else {
+                throw NSError(domain: "SpeedChat.Client", code: 6, userInfo: [
+                    NSLocalizedDescriptionKey: "Chat is not ready.",
+                ])
+            }
+            guard conversation.messages.last?.id == userMessageId,
+                  conversation.messages.last?.role == "user" else {
+                throw NSError(domain: "SpeedChat.Client", code: 14, userInfo: [
+                    NSLocalizedDescriptionKey: "There is no failed message to retry.",
+                ])
+            }
+            activeExecution = ActiveExecution(
+                id: executionID,
+                pendingSend: PendingSend(model: model, openRouterKey: key),
+                openRouter: OpenRouterReply()
+            )
+            resetCitationStateLocked()
+        }
+    }
+
+    public func retry(userMessageId: String) async throws {
+        let executionID = UUID()
+        try acceptRetry(userMessageId: userMessageId, executionID: executionID)
+        try await startSend(executionID: executionID)
+    }
+
     public func startSend(executionID: UUID) async throws {
         let pending = sync { () -> PendingSend? in
             guard activeExecution?.id == executionID, let pending = activeExecution?.pendingSend else { return nil }
@@ -652,7 +689,15 @@ public final class ChatClient: @unchecked Sendable {
             rawText = reply.streamedText
             reasoning = nil
         case .failed(let error):
-            emitTurnEvent(BridgeEvent(type: "error", message: StateStore.friendlyError(error), busy: false), executionID: executionID) {
+            emitTurnEvent(
+                BridgeEvent(
+                    type: "error",
+                    conversationId: conversation.conversationId,
+                    message: StateStore.friendlyError(error),
+                    busy: false
+                ),
+                executionID: executionID
+            ) {
                 onError?(error)
             }
             return

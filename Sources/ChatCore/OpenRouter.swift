@@ -66,6 +66,14 @@ public struct OpenRouterHTTPError: Error, LocalizedError, Sendable {
     public var status: Int
     public var rawBody: String
     public var message: String
+    public var isVisionUnsupported: Bool
+
+    public init(status: Int, rawBody: String, message: String, isVisionUnsupported: Bool = false) {
+        self.status = status
+        self.rawBody = rawBody
+        self.message = message
+        self.isVisionUnsupported = isVisionUnsupported
+    }
 
     public var errorDescription: String? { message }
 }
@@ -249,6 +257,7 @@ public enum OpenRouterClient {
         } else {
             detail = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        let visionUnsupported = isVisionUnsupportedError(status: status, candidates: [detail] + providerDetails)
         let message: String
         if status == 401 || status == 403 || detail.range(of: #"invalid.*key|unauthorized|auth"#, options: [.regularExpression, .caseInsensitive]) != nil {
             message = "OpenRouter API key is missing or invalid. Check your key in SpeedChat Settings."
@@ -256,11 +265,29 @@ public enum OpenRouterClient {
             message = "Your OpenRouter account is out of credits. Top up at openrouter.ai and try again."
         } else if status == 429 || detail.range(of: #"rate.?limit"#, options: [.regularExpression, .caseInsensitive]) != nil {
             message = "OpenRouter rate limit reached. Wait a moment or try another model."
+        } else if visionUnsupported {
+            message = "This model doesn’t support image inputs. Switch to a vision-capable OpenRouter model and click Retry."
         } else {
             message = detail.isEmpty ? "OpenRouter request failed (HTTP \(status))." : detail
         }
         let diagnostic = ([message, "HTTP status: \(status)"] + providerDetails).joined(separator: "\n")
-        return OpenRouterHTTPError(status: status, rawBody: bodyText, message: diagnostic)
+        return OpenRouterHTTPError(
+            status: status,
+            rawBody: bodyText,
+            message: diagnostic,
+            isVisionUnsupported: visionUnsupported
+        )
+    }
+
+    private static let visionUnsupportedPattern = #"""
+        image_url|no\s+endpoints?\b[^\n]*\b(?:image|images|vision|multimodal)|(?:does\s+not|doesn't|do\s+not|don't|cannot|can't|unable\s+to)\s+support\s+(?:image|images|vision|multimodal)|(?:image|images|vision|multimodal)(?:\s+(?:input|inputs|content|url|urls|attachments?))?\s+(?:is\s+|are\s+)?(?:not\s+supported|unsupported)|(?:unsupported|invalid)\s+(?:content|input|modality|media)(?:\s+type)?[^\n]*\b(?:image|images|vision|multimodal)|not\s+a\s+vision\s+model|text-only\s+model
+        """#
+
+    private static func isVisionUnsupportedError(status: Int, candidates: [String]) -> Bool {
+        guard status == 400 || status == 422 else { return false }
+        let combined = candidates.joined(separator: "\n")
+        guard !combined.isEmpty else { return false }
+        return combined.range(of: visionUnsupportedPattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     public static let liveFetch: OpenRouterFetch = { request in
@@ -568,7 +595,10 @@ public enum OpenRouterClient {
                 emitContentDeltas: true
             )
         } catch let error as OpenRouterHTTPError {
-            let isToolRejection = error.status == 400 || (error.rawBody.range(of: #"tool|function"#, options: [.regularExpression, .caseInsensitive]) != nil && ![401, 402, 429].contains(error.status))
+            let isToolRejection = !error.isVisionUnsupported && (
+                error.status == 400
+                || (error.rawBody.range(of: #"tool|function"#, options: [.regularExpression, .caseInsensitive]) != nil && ![401, 402, 429].contains(error.status))
+            )
             if isToolRejection {
                 firstPass = try await runSingleStream(options: options, extraBody: [:], emitContentDeltas: true)
             } else {

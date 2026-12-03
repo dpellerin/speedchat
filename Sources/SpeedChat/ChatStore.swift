@@ -423,7 +423,8 @@ struct ComposerDraft: Equatable {
   command(.interrupt(executionID:session.executionID))
  }
  func retry() {
-  guard session.canRetry else {return}
-  draft=session.lastRequest;send()
+  guard let itemId=session.beginRetry(),let executionID=session.executionID else {return}
+  followBottom=true
+  command(.retry(itemId:itemId,executionID:executionID))
  }
 }
