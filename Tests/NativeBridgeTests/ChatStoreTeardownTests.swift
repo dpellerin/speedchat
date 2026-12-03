@@ -56,7 +56,7 @@ private final class HeldChatBackend: ChatBackend, @unchecked Sendable {
         lock.withLock { retention = options.historyRetention }
     }
 
-    func send(_ command: [String: String]) {}
+    func send(_ command: BridgeCommand) {}
 
     func close(completion: (@Sendable () -> Void)?) {
         lock.withLock { self.completion = completion }

@@ -36,7 +36,7 @@ import ChatCore
  var environment:[String:String]=ProcessInfo.processInfo.environment
  var now:@Sendable ()->Date=Date.init
  var fixtureMode=false
- var fixtureCommands=[[String:String]]()
+ var fixtureCommands=[BridgeCommand]()
  var fixtureStatusNotice=""
  var fixtureHistoryEmptyTitle=""
  var changed:(()->Void)?
@@ -157,7 +157,7 @@ import ChatCore
   quitting=true
   stop(completion:completion)
  }
- func command(_ value:[String:String]) {if fixtureMode {fixtureCommands.append(value)} else {bridge?.send(value)}}
+ func command(_ value:BridgeCommand) {if fixtureMode {fixtureCommands.append(value)} else {bridge?.send(value)}}
  private func saveDraftForCurrentConversation() {
   if let id=session.conversationId {
    if draft.isEmpty {draftsByConversation.removeValue(forKey:id)}
@@ -170,7 +170,7 @@ import ChatCore
   guard let text=session.beginSend(draft),let id=session.messages.last?.id,
         let executionID=session.executionID else {return}
   if let cid=session.conversationId {draftsByConversation.removeValue(forKey:cid)} else {blankDraft=""}
-  draft="";followBottom=true;command(["type":"send","text":text,"itemId":id,"executionID":executionID.uuidString])
+  draft="";followBottom=true;command(.send(text:text,itemId:id,executionID:executionID))
  }
  func newChat() {
   guard session.beginNewChat() else {return}
@@ -178,7 +178,7 @@ import ChatCore
    if draft.isEmpty {draftsByConversation.removeValue(forKey:cid)}
    else {draftsByConversation[cid]=draft}
   }
-  blankDraft="";draft="";showingHistory=false;historyQuery="";pendingDeleteEntry=nil;activeConversationDeletedInHistory=false;followBottom=true;command(["type":"newChat"])
+  blankDraft="";draft="";showingHistory=false;historyQuery="";pendingDeleteEntry=nil;activeConversationDeletedInHistory=false;followBottom=true;command(.newChat)
  }
  func clearScrollTarget() {
   guard session.scrollTargetMessageId != nil else {return}
@@ -198,17 +198,13 @@ import ChatCore
   activeConversationDeletedInHistory=false
   selectedHistoryIndex=0
   historyFocusToken += 1
-  command(["type":"listHistory"])
+  command(.listHistory())
  }
  func updateHistoryQuery(_ query:String) {
   guard showingHistory else {return}
   historyQuery=query
   selectedHistoryIndex=0
-  if query.isEmpty {
-   command(["type":"listHistory"])
-  } else {
-   command(["type":"listHistory","query":query])
-  }
+  command(.listHistory(query:query))
  }
  func clearHistoryQuery() {
   guard showingHistory else {return}
@@ -246,11 +242,8 @@ import ChatCore
   pendingDeleteEntry=nil
   activeConversationDeletedInHistory=false
   followBottom=(scrollToMessageId == nil)
-  var cmd=["type":"openConversation","conversationId":id]
-  if let scrollToMessageId,!scrollToMessageId.isEmpty {
-   cmd["scrollToMessageId"]=scrollToMessageId
-  }
-  command(cmd)
+  let scrollTarget=scrollToMessageId.flatMap {$0.isEmpty ? nil : $0}
+  command(.openConversation(conversationId:id,scrollToMessageId:scrollTarget))
  }
  @discardableResult
  func requestDeleteSelectedHistoryConversation() -> Bool {
@@ -294,9 +287,7 @@ import ChatCore
    draft="";blankDraft="";activeConversationDeletedInHistory=true
   }
   if bridge != nil || fixtureMode {
-   var cmd=["type":"deleteConversation","conversationId":entry.id]
-   if !historyQuery.isEmpty {cmd["query"]=historyQuery}
-   command(cmd)
+   command(.deleteConversation(conversationId:entry.id,query:historyQuery))
   } else {
    performLocalHistoryMutation {
     let deleted=try StateStore.deleteConversation(id:entry.id,now:now(),stateURL:stateURL,env:environment)
@@ -319,9 +310,7 @@ import ChatCore
  func applyHistoryRetention(_ policy:HistoryRetention) {
   historyRetention=policy
   if bridge != nil || fixtureMode {
-   var cmd=["type":"applyRetention","retention":policy.rawValue]
-   if !historyQuery.isEmpty {cmd["query"]=historyQuery}
-   command(cmd)
+   command(.applyRetention(policy,query:historyQuery))
   } else {
    performLocalHistoryMutation {
     let pruned=try StateStore.pruneExpiredConversations(retention:policy,now:now(),stateURL:stateURL,env:environment)
@@ -335,7 +324,7 @@ import ChatCore
   activeConversationDeletedInHistory=false
   draftsByConversation.removeAll()
   if bridge != nil || fixtureMode {
-   command(["type":"clearHistory"])
+   command(.clearHistory)
   } else {
    performLocalHistoryMutation(reloadHistory:false) {
     let cleared=try StateStore.clearAllConversations(now:now(),stateURL:stateURL,env:environment)
@@ -343,17 +332,15 @@ import ChatCore
    }
   }
  }
- func selectModel(_ model:String) {guard session.beginModelChange(model) else {return};command(["type":"selectModel","model":model])}
+ func selectModel(_ model:String) {guard session.beginModelChange(model) else {return};command(.selectModel(model))}
  func reloadConfig() {
-  if bridge != nil {command(["type":"reloadConfig"])}
+  if bridge != nil {command(.reloadConfig)}
   else if !fixtureMode {connect()}
  }
  func interrupt() {
   guard session.streaming else {return}
   session.stopping()
-  var stop=["type":"interrupt"]
-  stop["executionID"]=session.executionID?.uuidString
-  command(stop)
+  command(.interrupt(executionID:session.executionID))
  }
  func retry() {
   guard session.canRetry else {return}

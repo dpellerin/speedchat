@@ -61,7 +61,7 @@ import Testing
     #expect(initialOnline.type == "ready")
     #expect(initialOnline.conversationId == "conv-coffee")
 
-    onlineBridge.send(["type": "deleteConversation", "conversationId": "conv-porto", "query": "tram"])
+    onlineBridge.send(.deleteConversation(conversationId: "conv-porto", query: "tram"))
     let filteredAfterDelete = try #require(await onlineIter.next())
     #expect(filteredAfterDelete.type == "history")
     #expect(filteredAfterDelete.query == "tram")
@@ -70,7 +70,7 @@ import Testing
     #expect(StateStore.loadConversation(id: "conv-porto", stateURL: stateURL, env: [:]) == nil)
 
     // Delete currently active conv-coffee -> emits blank ready reset + updated history.
-    onlineBridge.send(["type": "deleteConversation", "conversationId": "conv-coffee"])
+    onlineBridge.send(.deleteConversation(conversationId: "conv-coffee"))
     let resetOnline = try #require(await onlineIter.next())
     #expect(resetOnline.type == "ready")
     #expect(resetOnline.conversationId == nil)
@@ -110,7 +110,7 @@ import Testing
     #expect(initialUnconfigured.type == "unconfigured")
     #expect(initialUnconfigured.conversationId == "conv-lisbon")
 
-    unconfiguredBridge.send(["type": "deleteConversation", "conversationId": "conv-lisbon"])
+    unconfiguredBridge.send(.deleteConversation(conversationId: "conv-lisbon"))
     let resetUnconfigured = try #require(await unconfiguredIter.next())
     #expect(resetUnconfigured.type == "unconfigured")
     #expect(resetUnconfigured.conversationId == nil)
@@ -201,7 +201,7 @@ import Testing
     store.confirmDeleteHistoryConversation()
     #expect(store.pendingDeleteEntry == nil)
     #expect(store.historyFocusToken == historyFocusBeforeConfirm + 1)
-    #expect(backend.commands.last == ["type": "deleteConversation", "conversationId": "conv-b", "query": "tram"])
+    #expect(backend.commands.last == .deleteConversation(conversationId: "conv-b", query: "tram"))
 
     backend.emit(BridgeEvent(type: "history", history: [entryA], clearedActiveConversation: false, query: "tram"))
     try await waitForHistoryCondition { store.historyEntries == [entryA] }
@@ -220,7 +220,7 @@ import Testing
     #expect(store.requestDeleteSelectedHistoryConversation())
     #expect(store.pendingDeleteEntry == entryA)
     store.confirmDeleteHistoryConversation()
-    #expect(backend.commands.last == ["type": "deleteConversation", "conversationId": "conv-a"])
+    #expect(backend.commands.last == .deleteConversation(conversationId: "conv-a"))
     #expect(store.draft.isEmpty)
 
     backend.emit(BridgeEvent(

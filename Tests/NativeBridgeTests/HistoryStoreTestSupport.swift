@@ -15,10 +15,10 @@ func waitForHistoryCondition(timeout: Duration = .seconds(2), _ predicate: () ->
 final class RecordingHistoryBackend: ChatBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var sink: (@Sendable (BridgeEvent) -> Void)?
-    private var recorded = [[String: String]]()
+    private var recorded = [BridgeCommand]()
     private var capturedOptions: ChatClientOptions?
 
-    var commands: [[String: String]] { lock.withLock { recorded } }
+    var commands: [BridgeCommand] { lock.withLock { recorded } }
     var startedOptions: ChatClientOptions? { lock.withLock { capturedOptions } }
 
     func start(options: ChatClientOptions, onEvent: @escaping @Sendable (BridgeEvent) -> Void) {
@@ -28,7 +28,7 @@ final class RecordingHistoryBackend: ChatBackend, @unchecked Sendable {
         }
     }
 
-    func send(_ command: [String: String]) {
+    func send(_ command: BridgeCommand) {
         lock.withLock { recorded.append(command) }
     }
 
