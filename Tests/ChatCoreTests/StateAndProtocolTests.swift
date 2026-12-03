@@ -6,10 +6,9 @@ import Foundation
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("speedchat-state-test-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let url = root.appendingPathComponent("nested/state.json")
-    try StateStore.save(threadId: "thread-123", model: "gpt-6-luna", to: url)
+    try StateStore.save(threadId: "thread-123", model: "anthropic/claude-sonnet-4.6", to: url)
     let loaded = StateStore.load(from: url)
-    #expect(loaded?.threadId == "thread-123")
-    #expect(loaded?.model == "gpt-6-luna")
+    #expect(loaded?.model == "anthropic/claude-sonnet-4.6")
     #expect(loaded?.version == PersistedState.currentVersion)
     let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
     let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0

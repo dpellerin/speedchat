@@ -253,7 +253,7 @@ import Testing
         title: "Forty days ago",
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-expired",
         messages: [ChatMessage(id: "u0", role: "user", text: "Ancient question")]
     )
@@ -262,7 +262,7 @@ import Testing
         title: "Fifteen days ago",
         createdAt: "2026-04-30T10:00:00.000Z",
         updatedAt: "2026-04-30T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-mid",
         messages: [ChatMessage(id: "u1", role: "user", text: "Mid-age question")]
     )
@@ -271,7 +271,7 @@ import Testing
         title: "Yesterday",
         createdAt: "2026-05-14T10:00:00.000Z",
         updatedAt: "2026-05-14T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-fresh",
         messages: [ChatMessage(id: "u2", role: "user", text: "Fresh question")]
     )

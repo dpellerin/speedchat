@@ -161,320 +161,6 @@ final class FakeCodexTransport: CodexTransport, @unchecked Sendable {
     }
 }
 
-@Test(arguments: ["rejected", "timed out", "malformed", "wrong thread"])
-func savedConversationReopensWhenCodexResumeFails(failure: String) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-reopen-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let options = ChatClientOptions(openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:])
-    let messages = [
-        ChatMessage(id: "saved-user", role: "user", text: "Keep my original prompt."),
-        ChatMessage(id: "saved-reply", role: "assistant", text: "Your prompt is saved."),
-    ]
-    try StateStore.save(threadId: "original-thread", model: "gpt-6-luna", to: stateURL, messages: messages, codexSyncedCount: 2)
-
-    for _ in 0..<2 {
-        let rpc = FakeCodexTransport()
-        switch failure {
-        case "rejected":
-            rpc.resumeResult = .failure(NSError(domain: "SpeedChat.Codex", code: -32600))
-        case "timed out":
-            rpc.resumeResult = .failure(NSError(domain: "SpeedChat.Codex", code: -2))
-        case "wrong thread":
-            rpc.resumeResult = .success(CodexPayload(["thread": ["id": "unrelated-thread", "turns": []]]))
-        default:
-            rpc.resumeResult = .success(CodexPayload(["thread": [:]]))
-        }
-        let client = ChatClient(rpc: rpc, options: options)
-        let ready = try await client.connect()
-        #expect(ready.resumed)
-        #expect(ready.threadId == "original-thread")
-        #expect(ready.messages == messages)
-        #expect(rpc.calls.first { $0.method == "thread/resume" }?.params["threadId"] as? String == "original-thread")
-        #expect(!rpc.calls.contains { $0.method == "thread/start" || $0.method == "turn/start" })
-        await client.close()
-    }
-}
-
-@Test(arguments: [false, true])
-func savedConversationTakesPriorityOverLongerCodexHistory(emptySavedConversation: Bool) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-conflict-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let messages: [ChatMessage] = emptySavedConversation ? [] : [
-        ChatMessage(id: "saved-user", role: "user", text: "Remember orchard."),
-        ChatMessage(id: "saved-router", role: "assistant", text: "Orchard remembered."),
-        ChatMessage(id: "saved-follow-up", role: "user", text: "Continue."),
-    ]
-    try StateStore.save(threadId: "mixed-thread", model: "gpt-6-luna", to: stateURL, messages: messages, codexSyncedCount: messages.count)
-
-    let rpc = FakeCodexTransport()
-    let turns: [[String: Any]] = [
-        ["id": "handoff", "items": [
-            ["id": "quoted", "type": "userMessage", "content": [
-                ["type": "text", "text": "[Earlier turns in this conversation from another model:\nUser: Remember orchard.\n\nAssistant: Orchard remembered.]\n\nContinue."],
-            ]],
-            ["id": "codex-reply", "type": "agentMessage", "text": "Continuing."],
-        ]],
-        ["id": "unmatched", "items": [
-            ["id": "different-user", "type": "userMessage", "content": [["type": "text", "text": "Continue."]]],
-            ["id": "different-reply", "type": "agentMessage", "text": "New Codex history."],
-        ]],
-    ]
-    rpc.resumeResult = .success(CodexPayload(["thread": ["id": "mixed-thread", "turns": turns]]))
-    let client = ChatClient(rpc: rpc, options: ChatClientOptions(
-        openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:]))
-    let ready = try await client.connect()
-
-    #expect(ready.resumed)
-    #expect(ready.messages == messages)
-    #expect(!rpc.calls.contains { $0.method == "turn/start" || $0.method == "thread/name/set" })
-    await client.close()
-}
-
-@Test func legacyConversationRecoversFromCodexAndReopensFromSavedMessages() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-legacy-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let options = ChatClientOptions(openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:])
-    try StateStore.save(threadId: "legacy-thread", model: "gpt-6-luna", to: stateURL)
-    let partial = FakeCodexTransport()
-    partial.resumeResult = .success(CodexPayload(["thread": [
-        "id": "legacy-thread", "turns": [["id": "legacy-turn", "itemsView": "summary", "items": []]],
-    ]]))
-    let partialClient = ChatClient(rpc: partial, options: options)
-    let incomplete = try await partialClient.connect()
-    #expect(incomplete.messages.isEmpty)
-    await partialClient.close()
-
-    let rpc = FakeCodexTransport()
-    let turns: [[String: Any]] = [
-        ["id": "legacy-turn", "items": [
-            ["id": "legacy-user", "type": "userMessage", "content": [["type": "text", "text": "Hello again."]]],
-            ["id": "legacy-reply", "type": "agentMessage", "text": "Welcome back."],
-        ]],
-        ["id": "legacy-handoff", "items": [
-            ["id": "quoted-user", "type": "userMessage", "content": [
-                ["type": "text", "text": "[Earlier turns in this conversation from another model:\nUser: Hello again.\n\nAssistant: Welcome back.]\n\nTell me more."],
-            ]],
-            ["id": "quoted-reply", "type": "agentMessage", "text": "Here are some more details."],
-        ]],
-    ]
-    rpc.resumeResult = .success(CodexPayload(["thread": ["id": "legacy-thread", "turns": turns]]))
-    let messages = [
-        ChatMessage(id: "legacy-user", role: "user", text: "Hello again."),
-        ChatMessage(id: "legacy-reply", role: "assistant", text: "Welcome back."),
-        ChatMessage(id: "quoted-reply", role: "assistant", text: "Here are some more details."),
-    ]
-
-    let client = ChatClient(rpc: rpc, options: options)
-    let ready = try await client.connect()
-    #expect(ready.messages == messages)
-    await client.close()
-
-    let unavailable = FakeCodexTransport()
-    unavailable.resumeResult = .failure(NSError(domain: "SpeedChat.Codex", code: -2))
-    let reopened = ChatClient(rpc: unavailable, options: options)
-    let restored = try await reopened.connect()
-    #expect(restored.threadId == "legacy-thread")
-    #expect(restored.messages == messages)
-    await reopened.close()
-}
-
-@Test(arguments: [false, true])
-func reopeningRecoversAMissingCodexReplyAfterItsVerifiedPrompt(quotedContext: Bool) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-reconcile-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let options = ChatClientOptions(openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:])
-    let prompt = ChatMessage(id: "saved-codex-prompt", role: "user", text: "What is the forecast?")
-    let routerPrompt = ChatMessage(id: "saved-router-prompt", role: "user", text: "What is the forecast?")
-    let routerReply = ChatMessage(id: "saved-router-reply", role: "assistant", text: "Windy.", reasoning: "For Beam follow-ups.")
-    let earlierMessages: [ChatMessage] = quotedContext
-        ? [ChatMessage(id: "earlier", role: "user", text: "I live in Fresno.")]
-        : []
-    let input = quotedContext
-        ? "[Earlier turns in this conversation from another model:\nUser: I live in Fresno.]\n\nWhat is the forecast?"
-        : "What is the forecast?"
-    try StateStore.save(threadId: "forecast-thread", model: "gpt-6-luna", to: stateURL, messages: earlierMessages + [prompt, routerPrompt, routerReply], codexSyncedCount: earlierMessages.count + 1)
-
-    let turns: [[String: Any]] = [
-        ["id": "forecast-turn", "items": [
-            ["id": "codex-prompt", "clientId": prompt.id, "type": "userMessage", "content": [["type": "text", "text": input]]],
-            ["id": "private-reasoning", "type": "reasoning", "content": ["Private Codex reasoning."]],
-            ["id": "commentary", "type": "agentMessage", "phase": "commentary", "text": "Checking the forecast."],
-            ["id": "search", "type": "webSearch", "results": [["ref_id": "turn0search0", "url": "https://example.com/forecast", "title": "Forecast"]]],
-            ["id": "codex-reply", "type": "agentMessage", "phase": "final_answer", "text": "Sunny. \u{E200}cite\u{E202}turn0search0\u{E201}"],
-        ]],
-    ]
-    let expected = earlierMessages + [prompt, ChatMessage(id: "codex-reply", role: "assistant", text: "Sunny. [Forecast](https://example.com/forecast)"), routerPrompt, routerReply]
-    for (reopen, resumeSucceeds) in [true, false, true].enumerated() {
-        let rpc = FakeCodexTransport()
-        rpc.resumeResult = resumeSucceeds
-            ? .success(CodexPayload(["thread": ["id": "forecast-thread", "turns": turns]]))
-            : .failure(NSError(domain: "SpeedChat.Codex", code: -2))
-        let client = ChatClient(rpc: rpc, options: options)
-        let ready = try await client.connect()
-        #expect(ready.messages == expected)
-        if reopen == 2 {
-            try await client.send("Is that tomorrow?")
-            let turn = try #require(rpc.calls.last { $0.method == "turn/start" })
-            let input = turn.params["input"] as? [[String: String]]
-            #expect(input?.first?["text"] == "[Earlier turns in this conversation from another model:\nUser: What is the forecast?\n\nAssistant: Windy.]\n\nIs that tomorrow?")
-        }
-        await client.close()
-    }
-}
-
-@Test(arguments: ["full", "summary"])
-func reopeningUsesASavedCodexReplyToPlaceAMissingReplyInTheSameExchange(itemsView: String) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-assistant-anchor-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let options = ChatClientOptions(openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:])
-    let original = ChatMessage(id: "saved-prompt", role: "user", text: "Where should I hike?")
-    let savedReply = ChatMessage(id: "saved-codex-reply", role: "assistant", text: "The trail is closed in winter.")
-    let routerReply = ChatMessage(id: "router-reply", role: "assistant", text: "Consider an alternative trail.")
-    let saved = [original, savedReply, routerReply]
-    try StateStore.save(threadId: "trail-thread", model: "gpt-6-luna", to: stateURL, messages: saved, codexSyncedCount: 2)
-
-    let rpc = FakeCodexTransport()
-    let turns: [[String: Any]] = [
-        ["id": "trail-turn", "itemsView": itemsView, "items": [
-            ["id": "old-codex-prompt", "type": "userMessage", "content": [["type": "text", "text": "Where should I hike?"]]],
-            ["id": "missing-codex-reply", "type": "agentMessage", "text": "Try Eagle Trail."],
-            ["id": savedReply.id, "type": "agentMessage", "text": "A conflicting copy of the saved reply."],
-            ["id": "another-prompt", "type": "userMessage", "content": [["type": "text", "text": "Where should I hike?"]]],
-            ["id": "unmatched-reply", "type": "agentMessage", "text": "Try another route."],
-        ]],
-    ]
-    rpc.resumeResult = .success(CodexPayload(["thread": ["id": "trail-thread", "turns": turns]]))
-    let client = ChatClient(rpc: rpc, options: options)
-    let ready = try await client.connect()
-    let recovered = ChatMessage(id: "missing-codex-reply", role: "assistant", text: "Try Eagle Trail.")
-    #expect(ready.messages == (itemsView == "full" ? [original, recovered, savedReply, routerReply] : saved))
-    await client.close()
-}
-
-@Test(arguments: ["deepseek/deepseek-v4.1-flash", "gpt-6-luna"])
-func newChatClearsTheConversationAndKeepsTheSelectedModel(selectedModel: String) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-reset-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let configURL = dir.appendingPathComponent("openrouter.json")
-    try OpenRouterClient.saveConfig(key: "test-or-key", to: configURL)
-    try StateStore.save(threadId: "previous-thread", model: "gpt-6-luna", to: stateURL, messages: [
-        ChatMessage(id: "previous-user", role: "user", text: "Previous conversation."),
-    ])
-    let options = ChatClientOptions(openRouterConfigURL: configURL, stateURL: stateURL, env: [:])
-    let rpc = FakeCodexTransport()
-    rpc.threadStartModel = "gpt-6-reroute"
-    let client = ChatClient(rpc: rpc, options: options)
-    _ = try await client.connect()
-    let selected = try await client.selectModel(selectedModel)
-    #expect(!selected.messages.isEmpty)
-
-    let ready = try await client.newChat()
-    #expect(ready.threadId != selected.threadId)
-    #expect(ready.messages.isEmpty)
-    #expect(ready.model == selectedModel)
-    await client.close()
-
-    let reopened = ChatClient(rpc: FakeCodexTransport(), options: options)
-    let restored = try await reopened.connect()
-    #expect(restored.threadId == ready.threadId)
-    #expect(restored.messages.isEmpty)
-    #expect(restored.model == selectedModel)
-    await reopened.close()
-}
-
-@Test(arguments: ["deepseek/deepseek-v4.1-flash", "gpt-6-luna"])
-func restoredOpenRouterChatCanContinueOnCodex(savedModel: String) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("provider-handoff-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let configURL = dir.appendingPathComponent("openrouter.json")
-    try OpenRouterClient.saveConfig(key: "test-or-key", to: configURL)
-    let history = [
-        ChatMessage(id: "user-1", role: "user", text: "Remember orchard."),
-        ChatMessage(id: "assistant-1", role: "assistant", text: "Orchard remembered.", reasoning: "private provider reasoning"),
-    ]
-    try StateStore.save(threadId: "openrouter-" + UUID().uuidString.lowercased(), model: savedModel,
-                        to: stateURL, messages: history, codexSyncedCount: 0)
-    let rpc = FakeCodexTransport()
-    let client = ChatClient(rpc: rpc, options: ChatClientOptions(openRouterConfigURL: configURL, stateURL: stateURL, env: [:]))
-    let ready = try await client.connect()
-    #expect(ready.messages == history)
-    if savedModel != "gpt-6-luna" {
-        _ = try await client.selectModel("gpt-6-luna")
-    }
-    try await client.send("What did I ask you to remember?")
-
-    let startedThread = try #require(rpc.calls.first { $0.method == "thread/start" })
-    #expect(startedThread.params["model"] as? String == "gpt-6-luna")
-    let turn = try #require(rpc.calls.first { $0.method == "turn/start" })
-    #expect(turn.params["threadId"] as? String == "dedicated")
-    let input = try #require((turn.params["input"] as? [[String: Any]])?.first?["text"] as? String)
-    #expect(input.contains("Remember orchard."))
-    #expect(input.contains("Orchard remembered."))
-    #expect(!input.contains("private provider reasoning"))
-    #expect(input.hasSuffix("What did I ask you to remember?"))
-    let saved = try #require(StateStore.load(from: stateURL))
-    #expect(saved.threadId == "dedicated")
-    let clientId = try #require(turn.params["clientUserMessageId"] as? String)
-    #expect(saved.messages == history + [ChatMessage(id: clientId, role: "user", text: "What did I ask you to remember?")])
-    #expect(!rpc.calls.contains { ($0.params["threadId"] as? String)?.hasPrefix("openrouter-") == true })
-    rpc.onNotification?(CodexNotification(method: "item/started", params: [
-        "threadId": "dedicated", "turnId": "turn-1",
-        "item": ["id": "codex-user", "type": "userMessage", "clientId": clientId,
-                 "content": [["type": "text", "text": input]]],
-    ]))
-    rpc.onNotification?(CodexNotification(method: "turn/completed", params: [
-        "threadId": "dedicated", "turn": ["id": "turn-1", "status": "completed"],
-    ]))
-    try await client.send("Continue")
-    #expect(rpc.calls.filter { $0.method == "thread/start" }.count == 1)
-    let followUp = try #require(rpc.calls.last { $0.method == "turn/start" })
-    #expect((followUp.params["input"] as? [[String: Any]])?.first?["text"] as? String == "Continue")
-    await client.close()
-}
-
-@Test(arguments: [false, true])
-func failedCodexHandoffPreservesHistoryAndCanRetry(malformedResponse: Bool) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("failed-handoff-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let history = [ChatMessage(id: "previous", role: "user", text: "Keep this message.")]
-    let localId = "openrouter-" + UUID().uuidString.lowercased()
-    try StateStore.save(threadId: localId, model: "gpt-6-luna", to: stateURL, messages: history, codexSyncedCount: 0)
-    let rpc = FakeCodexTransport()
-    rpc.failThreadStart = !malformedResponse
-    rpc.missingThreadId = malformedResponse
-    let client = ChatClient(rpc: rpc, options: ChatClientOptions(
-        openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:]))
-    _ = try await client.connect()
-    let prompt = ChatMessage(id: "handoff-prompt", role: "user", text: "Try again")
-    await #expect(throws: (any Error).self) { try await client.send(prompt.text, userMessageId: prompt.id) }
-    #expect(!client.busy)
-    #expect(!rpc.calls.contains { $0.method == "turn/start" })
-
-    let reopened = ChatClient(rpc: rpc, options: ChatClientOptions(
-        openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:]))
-    await client.close()
-    let saved = try await reopened.connect()
-    #expect(saved.threadId == localId)
-    #expect(saved.messages == history + [prompt])
-    #expect(saved.codexRetry == CodexRetry(userMessageId: prompt.id, action: .retry))
-    rpc.failThreadStart = false
-    rpc.missingThreadId = false
-    _ = try await reopened.retryCodexSend()
-    let turn = try #require(rpc.calls.first { $0.method == "turn/start" })
-    let input = try #require((turn.params["input"] as? [[String: Any]])?.first?["text"] as? String)
-    #expect(input.contains("Keep this message."))
-    #expect(StateStore.load(from: stateURL)?.threadId == "dedicated")
-    await reopened.close()
-}
-
 private func sseStream(_ events: [[String: Any]]) -> OpenRouterHTTPResponse {
     let lines = AsyncThrowingStream<String, Error> { continuation in
         for event in events {
@@ -489,164 +175,36 @@ private func sseStream(_ events: [[String: Any]]) -> OpenRouterHTTPResponse {
     return OpenRouterHTTPResponse(statusCode: 200, lines: lines)
 }
 
-@Test(arguments: ["timeout", "malformed response", "archived", "different ID", "different code", "transport error"])
-func retryResumesOriginalThreadAndSendsOnlyNewContext(failure: String) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-retry-" + UUID().uuidString)
+@Test(arguments: [0, 1])
+func newChatClearsTheConversationAndKeepsTheSelectedModel(modelIndex: Int) async throws {
+    let selectedModel = OpenRouterClient.defaultModels[modelIndex].model
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-reset-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let stateURL = dir.appendingPathComponent("state.json")
-    let options = ChatClientOptions(openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:])
-    let history = [
-        ChatMessage(id: "original-prompt", role: "user", text: "Remember the orchard."),
-        ChatMessage(id: "original-reply", role: "assistant", text: "Orchard remembered."),
-        ChatMessage(id: "router-prompt", role: "user", text: "Remember the bakery too."),
-        ChatMessage(id: "router-reply", role: "assistant", text: "Bakery remembered.", reasoning: "Private Beam notes"),
-    ]
-    try StateStore.save(threadId: "original-thread", model: "gpt-6-luna", to: stateURL, messages: history, codexSyncedCount: 2)
-
+    let configURL = dir.appendingPathComponent("openrouter.json")
+    try OpenRouterClient.saveConfig(key: "test-or-key", to: configURL)
+    try StateStore.save(threadId: "previous-thread", model: OpenRouterClient.defaultModels[0].model, to: stateURL, messages: [
+        ChatMessage(id: "previous-user", role: "user", text: "Previous conversation."),
+    ])
+    let options = ChatClientOptions(openRouterConfigURL: configURL, stateURL: stateURL, env: [:])
     let rpc = FakeCodexTransport()
-    switch failure {
-    case "malformed response":
-        rpc.resumeResult = .success(CodexPayload(["thread": ["id": "original-thread"]]))
-    case "archived":
-        rpc.resumeResult = .failure(CodexRPCError(code: -32600, message:
-            "session original-thread is archived. Run `codex unarchive original-thread` to unarchive it first."))
-    case "different ID":
-        rpc.resumeResult = .failure(CodexRPCError(code: -32600, message: "no rollout found for thread id original-thread-other"))
-    case "different code":
-        rpc.resumeResult = .failure(CodexRPCError(code: -32603, message: "no rollout found for thread id original-thread"))
-    case "transport error":
-        rpc.resumeResult = .failure(NSError(domain: "SpeedChat.Codex", code: -32600, userInfo: [
-            NSLocalizedDescriptionKey: "no rollout found for thread id original-thread",
-        ]))
-    default:
-        rpc.resumeResult = .failure(NSError(domain: "SpeedChat.Codex", code: -2))
-    }
+    rpc.failStart = true
     let client = ChatClient(rpc: rpc, options: options)
-    let ready = try await client.connect()
-    #expect(ready.messages == history)
-    await #expect(throws: (any Error).self) { try await client.send("What do you remember?") }
-    #expect(!client.busy)
-    #expect(!rpc.calls.contains { $0.method == "thread/start" || $0.method == "turn/start" })
+    _ = try await client.connect()
+    let selected = try await client.selectModel(selectedModel)
+    #expect(!selected.messages.isEmpty)
 
-    let reopened = ChatClient(rpc: FakeCodexTransport(), options: options)
-    let saved = try await reopened.connect()
-    #expect(saved.threadId == "original-thread")
-    #expect(saved.messages.dropLast().elementsEqual(history))
-    #expect(saved.messages.last?.text == "What do you remember?")
-    #expect(saved.codexRetry?.userMessageId == saved.messages.last?.id)
-    #expect(saved.codexRetry?.action == .retry)
-    await reopened.close()
-
-    rpc.resumeResult = .success(CodexPayload(["thread": ["id": "original-thread", "turns": []]]))
-    _ = try await client.retryCodexSend()
-    let turn = try #require(rpc.calls.first { $0.method == "turn/start" })
-    #expect(turn.params["threadId"] as? String == "original-thread")
-    let content = try #require(turn.params["input"] as? [[String: Any]])
-    #expect(content.first?["text"] as? String == """
-    [Earlier turns in this conversation from another model:
-    User: Remember the bakery too.
-
-    Assistant: Bakery remembered.]
-
-    What do you remember?
-    """)
-    rpc.onNotification?(CodexNotification(method: "item/started", params: [
-        "threadId": "original-thread", "turnId": "turn-1",
-        "item": ["id": "new-prompt", "type": "userMessage",
-                 "clientId": turn.params["clientUserMessageId"] as? String ?? "", "content": content],
-    ]))
-    rpc.onNotification?(CodexNotification(method: "item/completed", params: [
-        "threadId": "original-thread", "turnId": "turn-1",
-        "item": ["id": "new-reply", "type": "agentMessage", "text": "The orchard and bakery."],
-    ]))
-    rpc.onNotification?(CodexNotification(method: "turn/completed", params: [
-        "threadId": "original-thread", "turn": ["id": "turn-1", "status": "completed"],
-    ]))
+    let ready = try await client.newChat()
+    #expect(ready.messages.isEmpty)
+    #expect(ready.model == selectedModel)
     await client.close()
 
-    let afterReply = ChatClient(rpc: rpc, options: options)
-    let restored = try await afterReply.connect()
-    #expect(restored.threadId == "original-thread")
-    #expect(restored.messages.prefix(history.count).elementsEqual(history))
-    #expect(restored.messages.dropFirst(history.count).map(\.text) == ["What do you remember?", "The orchard and bakery."])
-    await afterReply.close()
-}
-
-@Test(arguments: [false, true], [false, true])
-func confirmedThreadLossUsesAReplacementWithSavedContext(lossAtConnect: Bool, replacementFirstFails: Bool) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("conversation-replacement-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let options = ChatClientOptions(openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:])
-    let history = [
-        ChatMessage(id: "old-prompt", role: "user", text: "Remember the flour order."),
-        ChatMessage(id: "old-reply", role: "assistant", text: "It arrives Friday.", reasoning: "Private Beam notes"),
-    ]
-    try StateStore.save(threadId: "original-thread", model: "gpt-6-luna", to: stateURL, messages: history, codexSyncedCount: 2)
-
-    let missing = CodexRPCError(code: -32600, message: "no rollout found for thread id original-thread")
-    let transient = NSError(domain: "SpeedChat.Codex", code: -2)
-    let rpc = FakeCodexTransport()
-    rpc.resumeResult = .failure(lossAtConnect ? missing : transient)
-    let client = ChatClient(rpc: rpc, options: options)
-    let ready = try await client.connect()
-    #expect(ready.threadId == "original-thread")
-    #expect(ready.messages == history)
-    #expect(!rpc.calls.contains { $0.method == "thread/start" || $0.method == "turn/start" })
-
-    rpc.resumeResult = .failure(lossAtConnect ? transient : missing)
-    if replacementFirstFails {
-        rpc.failThreadStart = true
-        await #expect(throws: (any Error).self) { try await client.send("When was it arriving?") }
-        #expect(!client.busy)
-        #expect(!rpc.calls.contains { $0.method == "turn/start" })
-
-        let reopenRPC = FakeCodexTransport()
-        reopenRPC.resumeResult = .failure(transient)
-        let reopened = ChatClient(rpc: reopenRPC, options: options)
-        let restored = try await reopened.connect()
-        #expect(restored.threadId == "original-thread")
-        #expect(restored.messages.dropLast().elementsEqual(history))
-        #expect(restored.messages.last?.text == "When was it arriving?")
-        #expect(restored.codexRetry?.action == .retry)
-        await reopened.close()
-
-        rpc.resumeResult = .failure(transient)
-        rpc.failThreadStart = false
-        _ = try await client.retryCodexSend()
-    } else {
-        try await client.send("When was it arriving?")
-    }
-    let turn = try #require(rpc.calls.first { $0.method == "turn/start" })
-    #expect(turn.params["threadId"] as? String == "dedicated")
-    let content = try #require(turn.params["input"] as? [[String: Any]])
-    #expect(content.first?["text"] as? String == """
-    [Earlier turns in this conversation from another model:
-    User: Remember the flour order.
-
-    Assistant: It arrives Friday.]
-
-    When was it arriving?
-    """)
-    rpc.onNotification?(CodexNotification(method: "item/started", params: [
-        "threadId": "dedicated", "turnId": "turn-1",
-        "item": ["id": "new-prompt", "type": "userMessage",
-                 "clientId": turn.params["clientUserMessageId"] as? String ?? "", "content": content],
-    ]))
-    rpc.onNotification?(CodexNotification(method: "item/completed", params: [
-        "threadId": "dedicated", "turnId": "turn-1",
-        "item": ["id": "new-reply", "type": "agentMessage", "text": "Friday."],
-    ]))
-    rpc.onNotification?(CodexNotification(method: "turn/completed", params: [
-        "threadId": "dedicated", "turn": ["id": "turn-1", "status": "completed"],
-    ]))
-    await client.close()
-
-    let reopened = ChatClient(rpc: FakeCodexTransport(), options: options)
+    let reopenRPC = FakeCodexTransport()
+    reopenRPC.failStart = true
+    let reopened = ChatClient(rpc: reopenRPC, options: options)
     let restored = try await reopened.connect()
-    #expect(restored.threadId == "dedicated")
-    #expect(restored.messages.prefix(history.count).elementsEqual(history))
-    #expect(restored.messages.dropFirst(history.count).map(\.text) == ["When was it arriving?", "Friday."])
+    #expect(restored.messages.isEmpty)
+    #expect(restored.model == selectedModel)
     await reopened.close()
 }
 
@@ -690,14 +248,12 @@ func confirmedThreadLossUsesAReplacementWithSavedContext(lossAtConnect: Bool, re
     try await client.send("What did I ask you to remember?")
     var responses = done.makeAsyncIterator()
     #expect(await responses.next() == true)
-    #expect(rpc.calls.filter { $0.method.hasPrefix("thread/") || $0.method.hasPrefix("turn/") }.map(\.method) == ["thread/resume"])
     await client.close()
 
     let unavailable = FakeCodexTransport()
     unavailable.failStart = true
     let reopened = ChatClient(rpc: unavailable, options: options)
     let restored = try await reopened.connect()
-    #expect(restored.threadId == "original-thread")
     #expect(restored.messages.prefix(2).elementsEqual(history))
     #expect(restored.messages.dropFirst(2).map(\.text) == ["What did I ask you to remember?", "Orchard."])
     await reopened.close()
@@ -1023,84 +579,13 @@ func confirmedThreadLossUsesAReplacementWithSavedContext(lossAtConnect: Bool, re
     await emptyClient.close()
 
     let messages = [ChatMessage(id: "saved-reply", role: "assistant", text: "You can visit after noon.")]
-    try StateStore.save(threadId: "original-thread", model: "gpt-6-luna", to: stateURL, messages: messages)
+    try StateStore.save(threadId: "original-thread", model: "anthropic/claude-sonnet-4.6", to: stateURL, messages: messages)
     let client = ChatClient(rpc: rpc, options: options)
     let saved = try await client.connect()
-    #expect(saved.threadId == "original-thread")
     #expect(saved.messages == messages)
-    #expect(saved.model == "gpt-6-luna")
+    #expect(saved.model == "anthropic/claude-sonnet-4.6")
     #expect(saved.models.isEmpty)
     #expect(saved.offlineReason?.contains("OpenAI sign-in") == true)
     #expect(rpc.calls.isEmpty)
     await client.close()
-}
-
-@Test(arguments: [false, true])
-func recoveryKeepsRepliesWithinTheirVerifiedPromptSegment(conflictingAnchor: Bool) async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let options = ChatClientOptions(
-        openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:]
-    )
-    let prompt = ChatMessage(id: "first", role: "user", text: "Where can I hike?")
-    let next = ChatMessage(id: "second", role: "user", text: "When does it open?")
-    let existing = ChatMessage(id: "recorded-reply", role: "assistant", text: "Try Eagle Trail.")
-    let missing = ChatMessage(id: "missing-reply", role: "assistant", text: "Take water.")
-    let saved = conflictingAnchor ? [prompt, next, existing] : [prompt, existing, next]
-    try StateStore.save(threadId: "trail", model: "gpt-6-luna", to: stateURL, messages: saved)
-
-    let rpc = FakeCodexTransport()
-    rpc.resumeResult = .success(CodexPayload(["thread": ["id": "trail", "turns": [
-        ["id": "hike", "items": [
-            ["id": "wire-prompt", "type": "userMessage", "clientId": prompt.id,
-             "content": [["type": "text", "text": prompt.text]]],
-            ["id": existing.id, "type": "agentMessage", "text": existing.text],
-            ["id": missing.id, "type": "agentMessage", "text": missing.text],
-        ]],
-    ]]]))
-    let client = ChatClient(rpc: rpc, options: options)
-    let restored = try await client.connect()
-    #expect(restored.messages == (conflictingAnchor ? saved : [prompt, existing, missing, next]))
-    await client.close()
-}
-
-@Test func disconnectDuringSendPreparationKeepsTheOriginalThreadAndSyncedContext() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let stateURL = dir.appendingPathComponent("state.json")
-    let options = ChatClientOptions(
-        openRouterConfigURL: dir.appendingPathComponent("openrouter.json"), stateURL: stateURL, env: [:]
-    )
-    let original = ChatMessage(id: "saved", role: "user", text: "Where can I hike?")
-    let reply = ChatMessage(id: "reply", role: "assistant", text: "Try Eagle Trail.")
-    let prompt = ChatMessage(id: "follow-up", role: "user", text: "When does it open?")
-    try StateStore.save(threadId: "trail", model: "gpt-6-luna", to: stateURL, messages: [original], codexSyncedCount: 1)
-    let rpc = FakeCodexTransport()
-    let client = ChatClient(rpc: rpc, options: options)
-    _ = try await client.connect()
-    rpc.resumeResult = .success(CodexPayload(["thread": ["id": "trail", "turns": [
-        ["id": "previous", "items": [
-            ["id": "recorded", "type": "userMessage", "clientId": original.id,
-             "content": [["type": "text", "text": original.text]]],
-            ["id": reply.id, "type": "agentMessage", "text": reply.text],
-        ]],
-    ]]]))
-    client.onHistoryRecovered = { _ in rpc.onExit?() }
-    await #expect(throws: (any Error).self) { try await client.send(prompt.text, userMessageId: prompt.id) }
-    #expect(!rpc.calls.contains { $0.method == "thread/start" || $0.method == "turn/start" })
-    await client.close()
-
-    let retryRPC = FakeCodexTransport()
-    retryRPC.resumeResult = rpc.resumeResult
-    let reopened = ChatClient(rpc: retryRPC, options: options)
-    let restored = try await reopened.connect()
-    #expect(restored.threadId == "trail")
-    #expect(restored.messages == [original, reply, prompt])
-    #expect(restored.codexRetry == CodexRetry(userMessageId: prompt.id, action: .retry))
-    _ = try await reopened.retryCodexSend()
-    let dispatched = try #require(retryRPC.calls.last { $0.method == "turn/start" })
-    #expect(dispatched.params["threadId"] as? String == "trail")
-    #expect((dispatched.params["input"] as? [[String: Any]])?.first?["text"] as? String == prompt.text)
-    await reopened.close()
 }

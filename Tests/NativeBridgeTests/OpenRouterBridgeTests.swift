@@ -250,7 +250,6 @@ private func receive(
     replacement.send(try #require(panel.fixtureCommands.last))
     _ = try await receive("done", from: replacementEvents, in: panel)
     #expect(panel.session.messages.map(\.text) == ["Earlier prompt", "First prompt", "Keep this. [queued", "Follow up", "New reply."])
-    #expect(StateStore.load(from: stateURL)?.codexSyncedCount == 1)
     let newerState = try Data(contentsOf: stateURL)
     await lateFetch.release()
     var oldResponse = searchReturned.makeAsyncIterator()
@@ -337,8 +336,6 @@ func nativeStopBeforeProviderStartupKeepsThePromptAndSkipsOpenRouter(attached: B
     #expect(store.session.messages.map(\.text) == ["Earlier prompt", "Stop this prompt"])
     let saved = StateStore.load(from: stateURL)
     #expect(saved?.messages == store.session.messages)
-    #expect(saved?.threadId == threadID)
-    #expect(saved?.codexSyncedCount == (attached ? 1 : 0))
     await stoppedTurn()
 
     store.draft = "Follow up"

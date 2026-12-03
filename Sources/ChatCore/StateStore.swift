@@ -17,7 +17,7 @@ public struct SavedConversation: Codable, Equatable, Identifiable, Sendable {
         createdAt: String,
         updatedAt: String,
         model: String,
-        threadId: String,
+        threadId: String = "",
         messages: [ChatMessage],
         codexSyncedCount: Int = 0
     ) {
@@ -29,6 +29,34 @@ public struct SavedConversation: Codable, Equatable, Identifiable, Sendable {
         self.threadId = threadId
         self.messages = messages
         self.codexSyncedCount = codexSyncedCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, createdAt, updatedAt, model, messages
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(String.self, forKey: .id)
+        self.id = id
+        self.title = try container.decode(String.self, forKey: .title)
+        self.createdAt = try container.decode(String.self, forKey: .createdAt)
+        self.updatedAt = try container.decode(String.self, forKey: .updatedAt)
+        self.model = try container.decode(String.self, forKey: .model)
+        self.messages = try container.decode([ChatMessage].self, forKey: .messages)
+        self.threadId = "openrouter-\(id)"
+        self.codexSyncedCount = 0
+        self.lastCodexSend = nil
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(title, forKey: .title)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(model, forKey: .model)
+        try container.encode(messages, forKey: .messages)
     }
 }
 
@@ -73,10 +101,8 @@ public struct PersistedState: Codable, Equatable, Sendable {
 private struct ActiveStateRecord: Codable {
     var version: Int
     var activeConversationId: String?
-    var threadId: String
     var model: String
     var updatedAt: String
-    var needsLegacyHistory: Bool?
 }
 
 public enum StateStore {
@@ -97,6 +123,13 @@ public enum StateStore {
         env: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
         StateLocation(stateURL: url, env: env).conversationsDirectory
+    }
+
+    public static func attachmentsDirectory(
+        stateURL url: URL? = nil,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        StateLocation(stateURL: url, env: env).attachmentsDirectory
     }
 
     static func formatTimestamp(_ date: Date) -> String {
@@ -123,6 +156,10 @@ public enum StateStore {
         !id.isEmpty && !id.contains("/") && !id.contains("\\") && !id.hasPrefix(".") && id != ".."
     }
 
+    private static func isOpenRouterModel(_ model: String) -> Bool {
+        model.contains("/")
+    }
+
     private static func parseMessages(_ rawMessages: [[String: Any]]) -> [ChatMessage] {
         rawMessages.compactMap { item in
             guard let id = item["id"] as? String,
@@ -146,8 +183,7 @@ public enum StateStore {
         guard let data = try? Data(contentsOf: url),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = raw["id"] as? String, isValidConversationId(id),
-              let threadId = raw["threadId"] as? String, !threadId.isEmpty,
-              let model = raw["model"] as? String, !model.isEmpty,
+              let model = raw["model"] as? String, isOpenRouterModel(model),
               let updatedAt = raw["updatedAt"] as? String, !updatedAt.isEmpty,
               let rawMessages = raw["messages"] as? [[String: Any]] else {
             return nil
@@ -157,19 +193,16 @@ public enum StateStore {
         let rawTitle = (raw["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let title = rawTitle.isEmpty ? derivedTitle(from: messages) : rawTitle
         let createdAt = (raw["createdAt"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? updatedAt
-        let syncedCount = min(max((raw["codexSyncedCount"] as? Int) ?? 0, 0), messages.count)
-        var saved = SavedConversation(
+        return SavedConversation(
             id: id,
             title: title,
             createdAt: createdAt,
             updatedAt: updatedAt,
             model: model,
-            threadId: threadId,
+            threadId: "openrouter-\(id)",
             messages: messages,
-            codexSyncedCount: syncedCount
+            codexSyncedCount: 0
         )
-        saved.lastCodexSend = decodeLastCodexSend(from: raw)
-        return saved
     }
 
     private static func persistedState(from saved: SavedConversation) -> PersistedState {
@@ -207,9 +240,24 @@ public enum StateStore {
             stateDirectory.appendingPathComponent("conversations", isDirectory: true)
         }
 
+        var attachmentsDirectory: URL {
+            stateDirectory.appendingPathComponent("attachments", isDirectory: true)
+        }
+
         func conversationURL(id: String) -> URL? {
             guard StateStore.isValidConversationId(id) else { return nil }
             return conversationsDirectory.appendingPathComponent("\(id).json")
+        }
+
+        func attachmentDirectory(id: String) -> URL? {
+            guard StateStore.isValidConversationId(id) else { return nil }
+            return attachmentsDirectory.appendingPathComponent(id, isDirectory: true)
+        }
+
+        func removeAttachmentsIfExists(for id: String) throws {
+            if let dir = attachmentDirectory(id: id) {
+                try StateStore.removeFileIfExists(at: dir)
+            }
         }
 
         func readActiveStateRecord() -> ActiveStateRecord? {
@@ -232,70 +280,108 @@ public enum StateStore {
         }
 
         func migrateLegacyV3(raw: [String: Any]) -> PersistedState? {
-            guard let threadId = raw["threadId"] as? String, !threadId.isEmpty,
-                  let model = raw["model"] as? String, !model.isEmpty,
+            guard let model = raw["model"] as? String, !model.isEmpty,
                   let updatedAt = raw["updatedAt"] as? String, !updatedAt.isEmpty else {
+                try? StateStore.removeFileIfExists(at: stateURL)
                 return nil
             }
-            let codexSyncedCount = raw["codexSyncedCount"] as? Int
-            let lastCodexSend = StateStore.decodeLastCodexSend(from: raw)
-            if let rawMessages = raw["messages"] as? [[String: Any]] {
-                let validMessages = StateStore.parseMessages(rawMessages)
-                if validMessages.isEmpty {
-                    try? saveBlankActiveState(
-                        threadId: "",
-                        model: model,
-                        updatedAt: updatedAt,
-                        needsLegacyHistory: false
-                    )
-                    return PersistedState(
-                        version: PersistedState.currentVersion,
-                        conversationId: nil,
-                        threadId: "",
-                        model: model,
-                        updatedAt: updatedAt,
-                        messages: [],
-                        codexSyncedCount: 0
-                    )
-                }
-                let id = UUID().uuidString.lowercased()
-                var record = SavedConversation(
-                    id: id,
-                    title: StateStore.derivedTitle(from: validMessages),
-                    createdAt: updatedAt,
-                    updatedAt: updatedAt,
+            guard StateStore.isOpenRouterModel(model) else {
+                try? StateStore.removeFileIfExists(at: stateURL)
+                return nil
+            }
+            guard let rawMessages = raw["messages"] as? [[String: Any]] else {
+                // Legacy pre-ADR-0001 v3 Codex-only record without saved messages: delete.
+                try? StateStore.removeFileIfExists(at: stateURL)
+                return nil
+            }
+            let validMessages = StateStore.parseMessages(rawMessages)
+            if validMessages.isEmpty {
+                try? saveBlankActiveState(
+                    threadId: "",
                     model: model,
-                    threadId: threadId,
-                    messages: validMessages,
-                    codexSyncedCount: min(max(codexSyncedCount ?? 0, 0), validMessages.count)
+                    updatedAt: updatedAt,
+                    needsLegacyHistory: false
                 )
-                record.lastCodexSend = lastCodexSend
-                try? saveActiveConversation(record)
-                return StateStore.persistedState(from: record)
+                return PersistedState(
+                    version: PersistedState.currentVersion,
+                    conversationId: nil,
+                    threadId: "",
+                    model: model,
+                    updatedAt: updatedAt,
+                    messages: [],
+                    codexSyncedCount: 0
+                )
+            }
+            let id = UUID().uuidString.lowercased()
+            let record = SavedConversation(
+                id: id,
+                title: StateStore.derivedTitle(from: validMessages),
+                createdAt: updatedAt,
+                updatedAt: updatedAt,
+                model: model,
+                threadId: "openrouter-\(id)",
+                messages: validMessages,
+                codexSyncedCount: 0
+            )
+            try? saveActiveConversation(record)
+            return StateStore.persistedState(from: record)
+        }
+
+        func cleanupLegacyConversations() {
+            var removedIds = Set<String>()
+            if let entries = try? FileManager.default.contentsOfDirectory(
+                at: conversationsDirectory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) {
+                for entry in entries where entry.pathExtension == "json" {
+                    guard let data = try? Data(contentsOf: entry),
+                          let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                        continue
+                    }
+                    let model = raw["model"] as? String
+                    let validMessages = (raw["messages"] as? [[String: Any]]).map(StateStore.parseMessages) ?? []
+                    let isLegacyModel = model.map { !StateStore.isOpenRouterModel($0) } ?? true
+                    if isLegacyModel || validMessages.isEmpty {
+                        try? StateStore.removeFileIfExists(at: entry)
+                        if let rawId = raw["id"] as? String, StateStore.isValidConversationId(rawId) {
+                            try? removeAttachmentsIfExists(for: rawId)
+                            removedIds.insert(rawId)
+                        }
+                        let stem = entry.deletingPathExtension().lastPathComponent
+                        if StateStore.isValidConversationId(stem) {
+                            try? removeAttachmentsIfExists(for: stem)
+                            removedIds.insert(stem)
+                        }
+                    }
+                }
             }
 
-            // Legacy pre-ADR-0001 v3 state without saved messages: preserve threadId for one-time Codex backfill.
-            try? saveBlankActiveState(
-                threadId: threadId,
-                model: model,
-                updatedAt: updatedAt,
-                needsLegacyHistory: true
-            )
-            var state = PersistedState(
-                version: PersistedState.currentVersion,
-                conversationId: nil,
-                threadId: threadId,
-                model: model,
-                updatedAt: updatedAt,
-                messages: nil,
-                codexSyncedCount: codexSyncedCount
-            )
-            state.lastCodexSend = lastCodexSend
-            return state
+            guard let data = try? Data(contentsOf: stateURL),
+                  let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let version = raw["version"] as? Int, version == PersistedState.currentVersion else {
+                return
+            }
+            let model = raw["model"] as? String ?? ""
+            let updatedAt = raw["updatedAt"] as? String ?? StateStore.formatTimestamp(Date())
+            if let activeId = raw["activeConversationId"] as? String {
+                let activeMissing = removedIds.contains(activeId)
+                    || conversationURL(id: activeId).map { !FileManager.default.fileExists(atPath: $0.path) } ?? true
+                if activeMissing {
+                    if StateStore.isOpenRouterModel(model) {
+                        try? saveBlankActiveState(threadId: "", model: model, updatedAt: updatedAt, needsLegacyHistory: false)
+                    } else {
+                        try? StateStore.removeFileIfExists(at: stateURL)
+                    }
+                }
+            } else if !StateStore.isOpenRouterModel(model) || (raw["needsLegacyHistory"] as? Bool) == true {
+                try? StateStore.removeFileIfExists(at: stateURL)
+            }
         }
 
         func loadConversation(id: String) -> SavedConversation? {
             _ = migrateLegacyIfNeeded()
+            cleanupLegacyConversations()
             guard let fileURL = conversationURL(id: id) else { return nil }
             return StateStore.decodeConversation(from: fileURL)
         }
@@ -322,6 +408,7 @@ public enum StateStore {
 
         func loadConversations() -> [SavedConversation] {
             _ = migrateLegacyIfNeeded()
+            cleanupLegacyConversations()
             return readConversations()
         }
 
@@ -336,14 +423,16 @@ public enum StateStore {
         }
 
         func pruneExpiredConversations(retention: HistoryRetention, now: Date) throws -> (removedIds: Set<String>, removedActive: Bool) {
-            guard retention.days != nil else { return ([], false) }
             _ = migrateLegacyIfNeeded()
+            cleanupLegacyConversations()
+            guard retention.days != nil else { return ([], false) }
             let activeRecord = readActiveStateRecord()
             let conversations = readConversations()
             var removedIds = Set<String>()
             for conversation in conversations where retention.isExpired(updatedAt: conversation.updatedAt, relativeTo: now) {
                 if let fileURL = conversationURL(id: conversation.id) {
                     try StateStore.removeFileIfExists(at: fileURL)
+                    try removeAttachmentsIfExists(for: conversation.id)
                     removedIds.insert(conversation.id)
                 }
             }
@@ -354,22 +443,33 @@ public enum StateStore {
 
         func clearAllConversations(now: Date) throws -> (removedIds: Set<String>, removedActive: Bool) {
             _ = migrateLegacyIfNeeded()
+            cleanupLegacyConversations()
             let activeRecord = readActiveStateRecord()
             let conversations = readConversations()
             var removedIds = Set<String>()
             for conversation in conversations {
                 if let fileURL = conversationURL(id: conversation.id) {
                     try StateStore.removeFileIfExists(at: fileURL)
+                    try removeAttachmentsIfExists(for: conversation.id)
                     removedIds.insert(conversation.id)
                 }
             }
-            // Also remove any stray/corrupt .json files in conversations/ so Clear All leaves the directory clean.
+            // Also remove any stray/corrupt .json files in conversations/ and attachment folders so Clear All leaves directories clean.
             if let entries = try? FileManager.default.contentsOfDirectory(
                 at: conversationsDirectory,
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             ) {
                 for entry in entries where entry.pathExtension == "json" {
+                    try StateStore.removeFileIfExists(at: entry)
+                }
+            }
+            if let attachmentEntries = try? FileManager.default.contentsOfDirectory(
+                at: attachmentsDirectory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) {
+                for entry in attachmentEntries {
                     try StateStore.removeFileIfExists(at: entry)
                 }
             }
@@ -380,6 +480,7 @@ public enum StateStore {
 
         func deleteConversation(id: String, now: Date) throws -> (removed: Bool, removedActive: Bool) {
             _ = migrateLegacyIfNeeded()
+            cleanupLegacyConversations()
             guard let fileURL = conversationURL(id: id) else {
                 return (false, false)
             }
@@ -387,6 +488,7 @@ public enum StateStore {
             let existed = FileManager.default.fileExists(atPath: fileURL.path)
             if existed {
                 try StateStore.removeFileIfExists(at: fileURL)
+                try removeAttachmentsIfExists(for: id)
             }
             let removedActive = activeRecord?.activeConversationId == id
             try clearActiveStateIfNeeded(activeRecord, removedActive: removedActive, now: now)
@@ -394,14 +496,16 @@ public enum StateStore {
         }
 
         func load() -> PersistedState? {
+            if let migrated = migrateLegacyIfNeeded() {
+                cleanupLegacyConversations()
+                return migrated
+            }
+            cleanupLegacyConversations()
+
             guard let data = try? Data(contentsOf: stateURL),
                   let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let version = raw["version"] as? Int else {
                 return nil
-            }
-
-            if version == PersistedState.legacyVersion {
-                return migrateLegacyV3(raw: raw)
             }
 
             guard version == PersistedState.currentVersion,
@@ -415,6 +519,7 @@ public enum StateStore {
                    let saved = StateStore.decodeConversation(from: fileURL) {
                     return StateStore.persistedState(from: saved)
                 }
+                guard StateStore.isOpenRouterModel(model) else { return nil }
                 return PersistedState(
                     version: PersistedState.currentVersion,
                     conversationId: nil,
@@ -426,17 +531,15 @@ public enum StateStore {
                 )
             }
 
-            let threadId = (raw["threadId"] as? String) ?? ""
-            let needsLegacy = (raw["needsLegacyHistory"] as? Bool) == true
-            if needsLegacy && threadId.isEmpty { return nil }
+            guard StateStore.isOpenRouterModel(model) else { return nil }
             return PersistedState(
                 version: PersistedState.currentVersion,
                 conversationId: nil,
-                threadId: threadId,
+                threadId: "",
                 model: model,
                 updatedAt: updatedAt,
-                messages: needsLegacy ? nil : [],
-                codexSyncedCount: needsLegacy ? nil : 0
+                messages: [],
+                codexSyncedCount: 0
             )
         }
 
@@ -453,10 +556,8 @@ public enum StateStore {
             let activeState = ActiveStateRecord(
                 version: PersistedState.currentVersion,
                 activeConversationId: record.id,
-                threadId: record.threadId,
                 model: record.model,
-                updatedAt: record.updatedAt,
-                needsLegacyHistory: nil
+                updatedAt: record.updatedAt
             )
             let activeData = try StateStore.encodeJSON(activeState)
 
@@ -482,10 +583,8 @@ public enum StateStore {
             let activeState = ActiveStateRecord(
                 version: PersistedState.currentVersion,
                 activeConversationId: record.id,
-                threadId: record.threadId,
                 model: model,
-                updatedAt: record.updatedAt,
-                needsLegacyHistory: nil
+                updatedAt: record.updatedAt
             )
             let activeData = try StateStore.encodeJSON(activeState)
             try StateStore.writePrivateFile(activeData, to: stateURL)
@@ -500,10 +599,8 @@ public enum StateStore {
             let activeState = ActiveStateRecord(
                 version: PersistedState.currentVersion,
                 activeConversationId: nil,
-                threadId: threadId,
                 model: model,
-                updatedAt: updatedAt,
-                needsLegacyHistory: needsLegacyHistory ? true : nil
+                updatedAt: updatedAt
             )
             let activeData = try StateStore.encodeJSON(activeState)
             try StateStore.writePrivateFile(activeData, to: stateURL)

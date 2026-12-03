@@ -14,7 +14,7 @@ import Testing
         title: "Older trip",
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-older",
         messages: [
             ChatMessage(id: "u1", role: "user", text: "Plan Lisbon"),
@@ -27,7 +27,7 @@ import Testing
         title: "Newer recipe",
         createdAt: "2026-04-02T10:00:00.000Z",
         updatedAt: "2026-04-02T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-newer",
         messages: [
             ChatMessage(id: "u2", role: "user", text: "Sourdough tips"),
@@ -106,21 +106,6 @@ import Testing
     let resumesAfterOpen = try String(contentsOf: resumeLog, encoding: .utf8)
     #expect(resumesAfterOpen.isEmpty)
 
-    // Next OpenAI send lazily resumes codex-older.
-    let execId = UUID()
-    bridge.send(["type": "send", "text": "And Sintra?", "itemId": "u-follow", "executionID": execId.uuidString])
-    var sawDone = false
-    while let ev = await iter.next() {
-        if ev.type == "done" {
-            #expect(ev.conversationId == "conv-older")
-            sawDone = true
-            break
-        }
-    }
-    #expect(sawDone)
-    let resumesAfterSend = try String(contentsOf: resumeLog, encoding: .utf8)
-    #expect(resumesAfterSend.contains("codex-older"))
-
     await withCheckedContinuation { cont in
         bridge.close { cont.resume() }
     }
@@ -137,7 +122,7 @@ import Testing
         title: "First offline chat",
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-1",
         messages: [ChatMessage(id: "u1", role: "user", text: "Hello offline 1")]
     )
@@ -146,7 +131,7 @@ import Testing
         title: "Second offline chat",
         createdAt: "2026-04-02T10:00:00.000Z",
         updatedAt: "2026-04-02T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-2",
         messages: [ChatMessage(id: "u2", role: "user", text: "Hello offline 2")]
     )
@@ -394,7 +379,7 @@ import Testing
         title: "Portugal coastal itinerary",
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-lisbon",
         messages: [
             ChatMessage(id: "m1", role: "user", text: "Plan a coastal trip."),
@@ -408,7 +393,7 @@ import Testing
         title: "Roasting coffee",
         createdAt: "2026-04-02T10:00:00.000Z",
         updatedAt: "2026-04-02T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-beam",
         messages: [
             ChatMessage(id: "b1", role: "user", text: "Medium roast advice"),

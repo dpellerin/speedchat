@@ -39,8 +39,7 @@ import Testing
     let replacement = ChatClient(rpc: replacementRPC, options: options)
     #expect(try await replacement.connect().messages == [earlier, queued])
     let saved = try #require(StateStore.load(from: stateURL))
-    #expect(saved.codexSyncedCount == 1)
-    #expect(saved.lastCodexSend == delivery)
+    #expect(saved.messages == [earlier, queued])
 
     _ = try await replacement.newChat()
     let newerState = try Data(contentsOf: stateURL)

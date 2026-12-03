@@ -20,7 +20,7 @@ private func writeSavedConversation(
         title: "Morning coffee notes",
         createdAt: "2026-04-05T10:00:00.000Z",
         updatedAt: "2026-04-05T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-1",
         messages: [
             ChatMessage(id: "b1-u1", role: "user", text: "Dialing in ESPRESSO shots today."),
@@ -34,7 +34,7 @@ private func writeSavedConversation(
         title: "Espresso burr grinder guide",
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-2",
         messages: [
             ChatMessage(id: "t1-u1", role: "user", text: "Compare flat and conical designs."),
@@ -48,7 +48,7 @@ private func writeSavedConversation(
         title: "Best BURR for espresso",
         createdAt: "2026-04-03T10:00:00.000Z",
         updatedAt: "2026-04-03T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-3",
         messages: [
             ChatMessage(id: "t2-u1", role: "user", text: "What burr size is ideal for espresso?"),
@@ -61,7 +61,7 @@ private func writeSavedConversation(
         title: "Espresso machine cleaning",
         createdAt: "2026-04-06T10:00:00.000Z",
         updatedAt: "2026-04-06T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-4",
         messages: [
             ChatMessage(id: "p1-u1", role: "user", text: "How do I backflush my espresso machine?"),
@@ -144,7 +144,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         title: "Portugal coastal itinerary",
         createdAt: "2026-04-02T10:00:00.000Z",
         updatedAt: "2026-04-02T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-lisbon",
         messages: [
             ChatMessage(id: "m1", role: "user", text: "Plan a relaxed trip to Portugal."),
@@ -160,7 +160,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         title: "Portugal food list",
         createdAt: "2026-04-01T10:00:00.000Z",
         updatedAt: "2026-04-01T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-pastries",
         messages: [
             ChatMessage(id: "p1", role: "user", text: "What should I eat in Portugal?"),
@@ -175,7 +175,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         title: "Ceramics studio checklist",
         createdAt: "2026-04-03T10:00:00.000Z",
         updatedAt: "2026-04-03T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-title-only",
         messages: [
             ChatMessage(id: "c1", role: "user", text: "Pack aprons and towels."),
@@ -245,7 +245,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         conversationId: "conv-a",
         messages: messages,
         models: models,
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         scrollToMessageId: "m1"
     ))
     let firstTranscriptID = session.transcriptID
@@ -259,7 +259,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         conversationId: "conv-a",
         messages: messages,
         models: models,
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         scrollToMessageId: "m2"
     ))
     #expect(session.transcriptID != firstTranscriptID)
@@ -277,7 +277,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         conversationId: "conv-a",
         messages: messages,
         models: [],
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         notice: "Offline · Codex unavailable",
         scrollToMessageId: "m1"
     ))
@@ -300,7 +300,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         conversationId: "conv-a",
         messages: messages,
         models: models,
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         scrollToMessageId: "m1"
     ))
     let startedNewChat = session.beginNewChat()
@@ -313,7 +313,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         conversationId: "conv-a",
         messages: messages,
         models: models,
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         scrollToMessageId: "m2"
     ))
     #expect(session.consumeScrollTarget() == "m2")
@@ -326,7 +326,7 @@ private func extractedMatches(in text: String, ranges: [HistoryMatchRange]) -> [
         conversationId: "conv-a",
         messages: messages,
         models: models,
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         scrollToMessageId: "m1"
     ))
     session.clearScrollTarget()

@@ -15,7 +15,7 @@ import Testing
         title: "Lisbon tram route",
         createdAt: "2026-05-12T10:00:00.000Z",
         updatedAt: "2026-05-12T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-lisbon",
         messages: [ChatMessage(id: "m1", role: "user", text: "Ride Tram 28 in Lisbon")]
     )
@@ -24,7 +24,7 @@ import Testing
         title: "Porto tram museums",
         createdAt: "2026-05-13T10:00:00.000Z",
         updatedAt: "2026-05-13T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-porto",
         messages: [ChatMessage(id: "m2", role: "user", text: "Vintage tram line in Porto")]
     )
@@ -33,7 +33,7 @@ import Testing
         title: "Pour over ratio",
         createdAt: "2026-05-14T10:00:00.000Z",
         updatedAt: "2026-05-14T10:00:00.000Z",
-        model: "gpt-6-luna",
+        model: "anthropic/claude-sonnet-4.6",
         threadId: "codex-coffee",
         messages: [ChatMessage(id: "m3", role: "user", text: "Best V60 recipe")]
     )
