@@ -1,6 +1,6 @@
 ## Privacy & Security Invariants
 - Never commit or log API keys, tokens, or machine-specific paths.
-- Keep OpenRouter credentials and conversation state in `~/Library/Application Support/SpeedChat/` (`0700` directory, `0600` files) and never pass OpenRouter keys into the Codex child environment.
+- Keep OpenRouter credentials and conversation state in `~/Library/Application Support/SpeedChat/` (`0700` directory, `0600` files).
 
 ## Repo navigation
 
