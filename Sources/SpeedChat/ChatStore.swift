@@ -268,13 +268,16 @@ import ChatCore
   pendingDeleteEntry=nil
   if showingHistory {historyFocusToken += 1}
  }
- private func performOfflineHistoryMutation(
+ private func performLocalHistoryMutation(
   reloadHistory:Bool=true,
   _ mutate:() throws -> Bool
  ) {
   guard let activeRemoved=try? mutate() else {return}
   if activeRemoved {
-   receive(BridgeEvent(type:"unconfigured",conversationId:nil,messages:[],models:[],model:session.selectedModel,notice:session.notice,clearedActiveConversation:true))
+   let event=session.phase == .unconfigured
+    ? BridgeEvent(type:"unconfigured",conversationId:nil,messages:[],models:[],model:session.selectedModel,notice:session.notice,clearedActiveConversation:true)
+    : BridgeEvent(type:"ready",conversationId:nil,messages:[],models:session.models,model:session.selectedModel,notice:"New chat",clearedActiveConversation:true)
+   receive(event)
   }
   let entries=reloadHistory
    ? ConversationHistory.search(StateStore.loadConversations(stateURL:stateURL,env:environment),query:historyQuery)
@@ -295,7 +298,7 @@ import ChatCore
    if !historyQuery.isEmpty {cmd["query"]=historyQuery}
    command(cmd)
   } else {
-   performOfflineHistoryMutation {
+   performLocalHistoryMutation {
     let deleted=try StateStore.deleteConversation(id:entry.id,now:now(),stateURL:stateURL,env:environment)
     return deletingActive || deleted.removedActive
    }
@@ -320,7 +323,7 @@ import ChatCore
    if !historyQuery.isEmpty {cmd["query"]=historyQuery}
    command(cmd)
   } else {
-   performOfflineHistoryMutation {
+   performLocalHistoryMutation {
     let pruned=try StateStore.pruneExpiredConversations(retention:policy,now:now(),stateURL:stateURL,env:environment)
     for removedId in pruned.removedIds {draftsByConversation.removeValue(forKey:removedId)}
     return session.conversationId.map {pruned.removedIds.contains($0)} ?? false
@@ -334,7 +337,7 @@ import ChatCore
   if bridge != nil || fixtureMode {
    command(["type":"clearHistory"])
   } else {
-   performOfflineHistoryMutation(reloadHistory:false) {
+   performLocalHistoryMutation(reloadHistory:false) {
     let cleared=try StateStore.clearAllConversations(now:now(),stateURL:stateURL,env:environment)
     return session.conversationId != nil || !session.messages.isEmpty || cleared.removedActive
    }

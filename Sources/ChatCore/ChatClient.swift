@@ -92,10 +92,8 @@ public final class ChatClient: @unchecked Sendable {
 
     private var closeTask: Task<Void, Never>?
     private var conversation = ConversationContinuity()
-    private var mutationPending = false
 
     private struct PendingSend {
-        let user: ChatMessage
         let model: String
         let openRouterKey: String
     }
@@ -110,7 +108,6 @@ public final class ChatClient: @unchecked Sendable {
 
     private struct ActiveExecution {
         let id: UUID
-        let user: ChatMessage
         var pendingSend: PendingSend?
         var openRouter: OpenRouterReply
     }
@@ -138,7 +135,7 @@ public final class ChatClient: @unchecked Sendable {
     }
 
     public var busy: Bool {
-        sync { activeExecution != nil || mutationPending }
+        sync { activeExecution != nil }
     }
 
     public var conversationId: String? {
@@ -179,7 +176,7 @@ public final class ChatClient: @unchecked Sendable {
     }
 
     private func ensureIdleLocked() throws {
-        if activeExecution != nil || mutationPending {
+        if activeExecution != nil {
             throw Self.busyError()
         }
     }
@@ -267,7 +264,7 @@ public final class ChatClient: @unchecked Sendable {
             try requireOpen()
             let now = options.now()
             let target = options.stateURL ?? StateStore.stateURL(env: options.env)
-            if activeExecution != nil || mutationPending {
+            if activeExecution != nil {
                 let expired = StateStore.countExpiredConversations(retention: policy, now: now, stateURL: target, env: options.env)
                 if expired > 0 {
                     throw Self.busyError()
@@ -457,8 +454,7 @@ public final class ChatClient: @unchecked Sendable {
             let user = ChatMessage(id: userMessageId, role: "user", text: text)
             activeExecution = ActiveExecution(
                 id: executionID,
-                user: user,
-                pendingSend: PendingSend(user: user, model: model, openRouterKey: key),
+                pendingSend: PendingSend(model: model, openRouterKey: key),
                 openRouter: OpenRouterReply()
             )
             resetCitationStateLocked()

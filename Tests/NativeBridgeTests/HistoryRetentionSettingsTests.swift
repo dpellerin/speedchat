@@ -337,3 +337,107 @@ import Testing
         bridge.close { cont.resume() }
     }
 }
+
+@MainActor
+@Test func idleStoppedConfiguredChatStorePreservesReadyPhaseOnLocalHistoryMutations() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("idle-stopped-history-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let stateURL = root.appendingPathComponent("state.json")
+    let now = try #require(StateStore.parseTimestamp("2026-05-15T10:00:00.000Z"))
+    let models = [
+        ChatModel(model: "anthropic/claude-sonnet-4.6", displayName: "Claude Sonnet 4.6"),
+        ChatModel(model: "openai/gpt-5.4", displayName: "GPT-5.4"),
+    ]
+    let oldConv = SavedConversation(
+        id: "conv-old",
+        title: "Fifteen days ago",
+        createdAt: "2026-04-30T10:00:00.000Z",
+        updatedAt: "2026-04-30T10:00:00.000Z",
+        model: "anthropic/claude-sonnet-4.6",
+        messages: [ChatMessage(id: "u-old", role: "user", text: "Old question")]
+    )
+    let freshConv = SavedConversation(
+        id: "conv-fresh",
+        title: "Yesterday",
+        createdAt: "2026-05-14T10:00:00.000Z",
+        updatedAt: "2026-05-14T10:00:00.000Z",
+        model: "openai/gpt-5.4",
+        messages: [ChatMessage(id: "u-fresh", role: "user", text: "Fresh question")]
+    )
+    try StateStore.saveActiveConversation(freshConv, to: stateURL)
+    try StateStore.saveActiveConversation(oldConv, to: stateURL)
+
+    let backend = RecordingHistoryBackend()
+    let store = ChatStore { backend }
+    store.stateURL = stateURL
+    store.environment = [:]
+    store.now = { now }
+    store.connect()
+
+    backend.emit(BridgeEvent(
+        type: "ready",
+        conversationId: "conv-old",
+        messages: oldConv.messages,
+        models: models,
+        model: "anthropic/claude-sonnet-4.6"
+    ))
+    try await waitForHistoryCondition {
+        store.session.phase == .ready && store.session.conversationId == "conv-old"
+    }
+
+    // Simulate the 5-minute idle timer stopping the bridge while the session stays configured (.ready).
+    store.stop()
+    #expect(store.bridge == nil)
+    #expect(store.session.phase == .ready)
+
+    // 1. Shortening retention expires the active conversation locally without dropping into .unconfigured.
+    store.applyHistoryRetention(.days7)
+    #expect(store.session.phase == .ready)
+    #expect(store.session.canSend)
+    #expect(store.session.models == models)
+    #expect(store.session.selectedModel == "anthropic/claude-sonnet-4.6")
+    #expect(store.session.conversationId == nil)
+    #expect(store.session.messages.isEmpty)
+    #expect(store.historyEntries.map(\.id) == ["conv-fresh"])
+
+    // 2. Clear All on an idle-stopped configured store with an active conversation preserves .ready and models.
+    store.receive(BridgeEvent(
+        type: "ready",
+        conversationId: "conv-fresh",
+        messages: freshConv.messages,
+        models: models,
+        model: "openai/gpt-5.4"
+    ))
+    #expect(store.session.phase == .ready)
+    #expect(store.session.conversationId == "conv-fresh")
+
+    store.clearAllHistory()
+    #expect(store.session.phase == .ready)
+    #expect(store.session.canSend)
+    #expect(store.session.models == models)
+    #expect(store.session.selectedModel == "openai/gpt-5.4")
+    #expect(store.session.conversationId == nil)
+    #expect(store.session.messages.isEmpty)
+    #expect(store.historyEntries.isEmpty)
+
+    // 3. When actually .unconfigured with bridge == nil, Clear All stays .unconfigured with empty models.
+    try StateStore.saveActiveConversation(freshConv, to: stateURL)
+    store.receive(BridgeEvent(
+        type: "unconfigured",
+        conversationId: "conv-fresh",
+        messages: freshConv.messages,
+        models: [],
+        model: "openai/gpt-5.4",
+        notice: ChatSession.unconfiguredNotice
+    ))
+    #expect(store.session.phase == .unconfigured)
+
+    store.clearAllHistory()
+    #expect(store.session.phase == .unconfigured)
+    #expect(!store.session.canSend)
+    #expect(store.session.models.isEmpty)
+    #expect(store.session.conversationId == nil)
+    #expect(store.session.messages.isEmpty)
+}

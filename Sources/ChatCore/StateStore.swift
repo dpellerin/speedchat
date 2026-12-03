@@ -447,19 +447,11 @@ public enum StateStore {
                 return nil
             }
 
-            if let activeId = raw["activeConversationId"] as? String, StateStore.isValidConversationId(activeId) {
-                if let fileURL = conversationURL(id: activeId),
-                   let saved = StateStore.decodeConversation(from: fileURL) {
-                    return StateStore.persistedState(from: saved)
-                }
-                guard StateStore.isOpenRouterModel(model) else { return nil }
-                return PersistedState(
-                    version: PersistedState.currentVersion,
-                    conversationId: nil,
-                    model: model,
-                    updatedAt: updatedAt,
-                    messages: []
-                )
+            if let activeId = raw["activeConversationId"] as? String,
+               StateStore.isValidConversationId(activeId),
+               let fileURL = conversationURL(id: activeId),
+               let saved = StateStore.decodeConversation(from: fileURL) {
+                return StateStore.persistedState(from: saved)
             }
 
             guard StateStore.isOpenRouterModel(model) else { return nil }

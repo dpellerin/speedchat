@@ -33,6 +33,28 @@ extension AppDelegate {
     for sub in view.subviews {found += findOpenSettingsButtons(sub)}
     return found
    }
+   func findButtons(_ view:NSView)->[NSButton] {
+    var found=[NSButton]()
+    if let button=view as? NSButton {found.append(button)}
+    for sub in view.subviews {found += findButtons(sub)}
+    return found
+   }
+   func accessibleElements(_ element:Any,depth:Int=0)->[any NSAccessibilityProtocol] {
+    guard depth < 30,let node=element as? any NSAccessibilityProtocol else {return []}
+    return [node]+(node.accessibilityChildren() ?? []).flatMap{accessibleElements($0,depth:depth+1)}
+   }
+   func hasRenderedControl(named names:Set<String>,in window:NSWindow)->Bool {
+    let lower=Set(names.map{$0.lowercased()})
+    let axHit=accessibleElements(window).contains {el in
+     let candidates=[el.accessibilityTitle(),el.accessibilityLabel(),el.accessibilityValue() as? String].compactMap{$0?.lowercased()}
+     return candidates.contains(where:lower.contains)
+    }
+    let buttonHit=(window.contentView.map(findButtons) ?? []).contains {btn in
+     let candidates=[btn.title,btn.accessibilityTitle(),btn.accessibilityLabel()].compactMap{$0?.lowercased()}
+     return candidates.contains(where:lower.contains)
+    }
+    return axHit || buttonHit
+   }
    let outputPath=CommandLine.arguments.firstIndex(of:"--smoke-output").flatMap {i in i+1<CommandLine.arguments.count ? CommandLine.arguments[i+1] : nil} ?? "/tmp/speedchat-ui-smoke"
    try? FileManager.default.createDirectory(atPath:outputPath,withIntermediateDirectories:true)
    let coldComposer=panel.contentView.flatMap(composerIn)
@@ -42,6 +64,7 @@ extension AppDelegate {
    let unconfiguredButtons=panel.contentView.map(findOpenSettingsButtons) ?? []
    let openSettingsBtn=unconfiguredButtons.first
    let unconfiguredSetupVisible=store.session.phase == .unconfigured && !store.session.canSend && store.session.canOpenHistory && openSettingsBtn != nil && openSettingsBtn?.visibleRect.isEmpty == false
+   check("Unconfigured Panel omits Reconnect and Resend buttons",!hasRenderedControl(named:["Reconnect","Resend"],in:panel))
    openSettingsBtn?.performClick(nil)
    let openSettingsButtonWorked=settingsWindow?.isVisible == true && settingsWindow?.isKeyWindow == true
    settingsWindow?.orderOut(nil)
@@ -130,10 +153,6 @@ extension AppDelegate {
    check("Panel stays visible when another window receives focus",panel.isVisible && settingsWindow?.isKeyWindow == true)
    check("Settings window uses single-Space move-to-active-Space behavior",settingsWindow?.collectionBehavior.contains(.moveToActiveSpace) == true && settingsWindow?.collectionBehavior.contains(.canJoinAllSpaces) == false)
    func hasScrollView(_ view:NSView)->Bool {if view is NSScrollView {return true};return view.subviews.contains(where:hasScrollView)}
-   func accessibleElements(_ element:Any,depth:Int=0)->[any NSAccessibilityProtocol] {
-    guard depth < 30,let node=element as? any NSAccessibilityProtocol else {return []}
-    return [node]+(node.accessibilityChildren() ?? []).flatMap{accessibleElements($0,depth:depth+1)}
-   }
    if let settingsContent=settingsWindow?.contentView {
     settingsContent.layoutSubtreeIfNeeded()
     check("Settings window has no scroll bar and fits content",!hasScrollView(settingsContent) && abs(settingsContent.bounds.height - settingsContent.fittingSize.height) <= 2)
@@ -206,11 +225,12 @@ extension AppDelegate {
     let pending=ChatMessage(id:"delivery-prompt",role:"user",text:"When does the orchard open?")
     let reply=ChatMessage(id:"live-reply",role:"assistant",text:"The orchard opens at noon.")
     let unconfiguredNotice=ChatSession.unconfiguredNotice
-    self.store.session.receive(BridgeEvent(type:"unconfigured",conversationId:"conv-offline-a",messages:[pending,reply],models:[],model:"deepseek/deepseek-v4.1-flash",notice:unconfiguredNotice))
+    self.store.session.receive(BridgeEvent(type:"unconfigured",conversationId:"conv-unconfigured-a",messages:[pending,reply],models:[],model:"deepseek/deepseek-v4.1-flash",notice:unconfiguredNotice))
     try? await Task.sleep(for:.milliseconds(150))
     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
     check("Panel shows the saved conversation while unconfigured",
           self.store.session.phase == .unconfigured && !self.store.session.canSend && self.store.fixtureStatusNotice == unconfiguredNotice &&
+          !hasRenderedControl(named:["Reconnect","Resend"],in:self.panel) &&
           (self.panel.contentView.map(findProse) ?? []).contains {$0.storage.string == reply.text && !$0.visibleRect.isEmpty})
 
     // Conversation History smoke checks: status menu entry, unconfigured browse/open,
@@ -222,7 +242,7 @@ extension AppDelegate {
     let smokeNow=Date()
     let iso=ISO8601DateFormatter()
     iso.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
-    let historyA=HistoryEntry(id:"conv-offline-a",title:"Orchard opening hours",updatedAt:iso.string(from:smokeNow.addingTimeInterval(-120)),preview:"The orchard opens at noon.",model:"deepseek/deepseek-v4.1-flash",messageCount:2)
+    let historyA=HistoryEntry(id:"conv-unconfigured-a",title:"Orchard opening hours",updatedAt:iso.string(from:smokeNow.addingTimeInterval(-120)),preview:"The orchard opens at noon.",model:"deepseek/deepseek-v4.1-flash",messageCount:2)
     let historyB=HistoryEntry(id:"conv-older-b",title:"Lisbon weekend itinerary",updatedAt:iso.string(from:smokeNow.addingTimeInterval(-7200)),preview:"Start in Alfama and ride Tram 28.",model:"qwen/qwen3.8-flash",messageCount:10)
 
     self.store.openHistory()
@@ -246,13 +266,13 @@ extension AppDelegate {
 
     self.store.moveHistorySelection(1)
     self.store.openSelectedHistoryConversation()
-    let offlineResumedMessages=(0..<14).map {idx in
+    let unconfiguredResumedMessages=(0..<14).map {idx in
      if idx == 1 {
       return ChatMessage(id:"lisbon-1",role:"assistant",text:"Ride Tram 28 through historic Alfama at sunrise.")
      }
      return ChatMessage(id:"lisbon-\(idx)",role:idx.isMultiple(of:2) ? "user" : "assistant",text:idx == 13 ? "Final Lisbon recommendation at bottom." : String(repeating:"Lisbon notes paragraph \(idx). ",count:14))
     }
-    self.store.receive(BridgeEvent(type:"unconfigured",conversationId:historyB.id,messages:offlineResumedMessages,models:[],model:"qwen/qwen3.8-flash",notice:unconfiguredNotice))
+    self.store.receive(BridgeEvent(type:"unconfigured",conversationId:historyB.id,messages:unconfiguredResumedMessages,models:[],model:"qwen/qwen3.8-flash",notice:unconfiguredNotice))
     try? await Task.sleep(for:.milliseconds(200))
     self.panel.contentView?.layoutSubtreeIfNeeded();self.panel.displayIfNeeded()
     check("Selecting a saved conversation while unconfigured opens it in read-only mode scrolled to bottom",
@@ -262,7 +282,7 @@ extension AppDelegate {
 
     // Online ready mode: search bar no-match empty state, inline clear, Esc with query text,
     // and selecting a search match (including re-selecting the active conversation) scrolling to the matched message with Latest pill available.
-    self.store.receive(BridgeEvent(type:"ready",conversationId:historyB.id,messages:offlineResumedMessages,models:ready.models,model:"qwen/qwen3.8-flash"))
+    self.store.receive(BridgeEvent(type:"ready",conversationId:historyB.id,messages:unconfiguredResumedMessages,models:ready.models,model:"qwen/qwen3.8-flash"))
     self.store.draft="Unsent Lisbon note"
     self.store.openHistory()
     try? await Task.sleep(for:.milliseconds(150))
@@ -295,7 +315,7 @@ extension AppDelegate {
      updatedAt:historyB.updatedAt,
      preview:"Ride Tram 28 through historic Alfama at sunrise.",
      model:historyB.model,
-     messageCount:offlineResumedMessages.count,
+     messageCount:unconfiguredResumedMessages.count,
      previewMatchRanges:[HistoryMatchRange(start:30,end:36)],
      firstMatchingMessageId:"lisbon-1"
     )
@@ -327,7 +347,7 @@ extension AppDelegate {
     self.store.receive(BridgeEvent(
      type:"ready",
      conversationId:historyB.id,
-     messages:offlineResumedMessages,
+     messages:unconfiguredResumedMessages,
      models:ready.models,
      model:"qwen/qwen3.8-flash",
      scrollToMessageId:"lisbon-1"
@@ -480,6 +500,7 @@ extension AppDelegate {
     self.show()
     try? await Task.sleep(for:.milliseconds(100))
     self.panel.contentView?.layoutSubtreeIfNeeded()
+    check("Error state omits Reconnect and Resend buttons",!hasRenderedControl(named:["Reconnect","Resend"],in:self.panel))
     if let content=self.panel.contentView,let bitmap=content.bitmapImageRepForCachingDisplay(in:content.bounds) {content.cacheDisplay(in:content.bounds,to:bitmap);try? bitmap.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:path+"/error-panel.png"))}
     let notice=self.panel.flatMap{accessibleElements($0).first{($0.accessibilityValue() as? String) == errorNotice}}
     if let notice {
