@@ -349,3 +349,12 @@ private func makeAnimatedGIF(width: Int = 32, height: Int = 24) throws -> Data {
     #expect(!convJsonText.contains("data:image/"))
 }
 
+@Test func chatPromptAllowsViewingAttachedImagesWhileDisallowingImageGeneration() {
+    let prompt = ChatPrompt.instructions.lowercased()
+    #expect(!prompt.contains("text-only"))
+    #expect(!prompt.contains("view images, files, or attachments"))
+    #expect(prompt.contains("view and analyze images"))
+    #expect(prompt.contains("image generation is not supported"))
+}
+
+
